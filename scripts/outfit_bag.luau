@@ -1,7 +1,7 @@
 -- Outfit Bag: carry up to three outfits in a designer bag from your trunk and change into them anywhere.
 -- Made for VISE 0.9.1 / 0.9.5, GTA VI 1.0.2.1. Story mode.
 --
---   B             : at an open trunk: take the outfit bag out, or put it back
+--   G             : at an open trunk: take the outfit bag out, or put it back
 --   F2            : open the bag (keys: storage "key" and "trunk_key" in scripts\.data\outfit_bag.json)
 --   Up / Down     : choose a place in the bag, its style, colour, way to wear it, keychains
 --   Enter         : empty place = pack what you're wearing (indoors), full place = put it on
@@ -63,6 +63,44 @@ end
 local function key(k)
     return vise.input.just_pressed(k) == true
 end
+local function vk_of(k)
+    if type(k) == "number" then
+        return k
+    end
+    if type(k) ~= "string" or #k == 0 then
+        return nil
+    end
+    local u = string.upper(k)
+    if #u == 1 then
+        local b = string.byte(u)
+        if (b >= 65 and b <= 90) or (b >= 48 and b <= 57) then
+            return b
+        end
+    end
+    local f = u:match("^F(%d+)$")
+    if f then
+        local n = tonumber(f)
+        if n and n >= 1 and n <= 24 then
+            return 0x6F + n
+        end
+    end
+    return nil
+end
+local function key_down(k)
+    local fn = vise.input and vise.input.is_key_down
+    if type(fn) ~= "function" then
+        return false
+    end
+    local vk = vk_of(k)
+    if vk then
+        local ok, down = pcall(fn, vk)
+        if ok and down == true then
+            return true
+        end
+    end
+    local ok, down = pcall(fn, k)
+    return ok and down == true
+end
 
 local OPEN_KEY = load_value("key")
 if type(OPEN_KEY) ~= "string" or #OPEN_KEY == 0 then
@@ -70,7 +108,7 @@ if type(OPEN_KEY) ~= "string" or #OPEN_KEY == 0 then
 end
 local TRUNK_KEY = load_value("trunk_key")
 if type(TRUNK_KEY) ~= "string" or #TRUNK_KEY == 0 then
-    TRUNK_KEY = "B"
+    TRUNK_KEY = "G"
 end
 
 local clock = 0.0
@@ -2420,11 +2458,15 @@ end
 
 -- VISE owns a standalone interaction attached to the detected vehicle.
 -- Never guess a stock group ID or replace the game's Storage action.
+local TRUNK_HOLD = 0.6
 do
     local ok, prompt = pcall(require, "prompt_helpers")
     local id, vehicle, offset, owner, label
     local retry, cooldown = 0, 0
+    local hold_start, hold_fired = nil, false
+    trunk.hold = 0.0
     function trunk.clear()
+        hold_start, hold_fired, trunk.hold = nil, false, 0.0
         if id then
             local removed, done = pcall(prompt.remove, id)
             if not removed or not done then return false end
@@ -2443,7 +2485,7 @@ do
         if not id and clock >= retry then
             retry = clock + 1
             local why
-            id, why = prompt.on(trunk.car, text, 0, trunk.offset, 0.35)
+            id, why = prompt.on(trunk.car, text, 0.4, trunk.offset + 0.52, 0.01)
             if id and not why then retry = 0 end
             if not id or why then
                 trunk.clear()
@@ -2467,6 +2509,29 @@ do
         return prompt.pressed(id)
     end
 
+    local function shortcut_held()
+        if type(vise.input.is_key_down) ~= "function" then
+            return key(TRUNK_KEY)
+        end
+        if key_down(TRUNK_KEY) then
+            if hold_fired or clock < cooldown then
+                return false
+            end
+            if not hold_start then
+                hold_start = clock
+            end
+            local elapsed = clock - hold_start
+            trunk.hold = math.min(1.0, elapsed / TRUNK_HOLD)
+            if elapsed >= TRUNK_HOLD then
+                hold_fired, hold_start, trunk.hold = true, nil, 0.0
+                return true
+            end
+        else
+            hold_start, hold_fired, trunk.hold = nil, false, 0.0
+        end
+        return false
+    end
+
     function trunk.pressed()
         if not trunk.at or not who or bag.is_open or UI.busy() or change then
             trunk.clear()
@@ -2477,7 +2542,7 @@ do
             trunk.clear()
             retry = clock + 2
         end
-        local shortcut = key(TRUNK_KEY)
+        local shortcut = shortcut_held()
         if clock < cooldown or not (shortcut or (success and pressed)) then return false end
         cooldown = clock + 0.35
         return true
@@ -2489,12 +2554,20 @@ UI.hud(function()
     if trunk.native or not trunk.at or not who or UI.busy() or change then
         return
     end
-    local x = Draw.width() / 2 - 190
-    Draw.rect(x, 850, 380, 62, { 5, 5, 9, 0.78 })
-    Draw.rect(x, 850, 380, 3, PINK)
-    Draw.rect(x + 16, 864, 38, 36, { 240, 240, 240, 1 })
-    words(TRUNK_KEY, x + 35, 873, 18, { 10, 10, 14, 1 }, "heavy", "center")
-    words(has_bag() and "PUT OUTFIT BAG BACK" or "TAKE OUTFIT BAG", x + 72, 873, 18, WHITE, "heavy")
+    local w, h = 400, 68
+    local x, y = Draw.width() - 48 - w, 930
+    local p = trunk.hold or 0.0
+    Draw.rect(x, y, w, h, { 5, 5, 9, 0.80 })
+    if p > 0 then
+        Draw.rect(x, y, w * p, h, { 255, 92, 158, 0.28 })
+    end
+    Draw.rect(x, y, w, 3, PINK)
+    if p > 0 then
+        Draw.rect(x, y + h - 4, w * p, 4, PINK)
+    end
+    Draw.rect(x + 16, y + 16, 38, 36, { 240, 240, 240, 1 })
+    words(TRUNK_KEY, x + 35, y + 25, 18, { 10, 10, 14, 1 }, "heavy", "center")
+    words(has_bag() and "HOLD: PUT OUTFIT BAG BACK" or "HOLD: TAKE OUTFIT BAG", x + 70, y + 25, 17, WHITE, "heavy")
 end)
 
 -- The card that slides in when you take the bag out or put it back: which bag it is, what's in it, and the key that opens
@@ -2713,6 +2786,13 @@ do
     local listening, active, nextCheck, warned = false, nil, 0, false
     local caps, inBatch, batchInventory
     local reply, equipped, pending = nil, nil, {}
+    local queue, queueIndex = nil, 1
+
+    local function finishBatch()
+        if not inBatch then return end
+        inBatch, batchInventory = false, nil
+        vise.events.emit("outfit_bag.stash", "end")
+    end
 
     local function configure(on)
         reply, caps = nil, nil
@@ -2721,6 +2801,8 @@ do
     end
 
     function ammo.stop()
+        finishBatch()
+        queue, queueIndex = nil, 1
         if listening and active then vise.events.emit("outfit_bag.ammo", "stop") end
         active, nextCheck, equipped, pending = nil, 0, nil, {}
     end
@@ -2895,12 +2977,6 @@ do
         end
     end
 
-    local function finishBatch()
-        if not inBatch then return end
-        inBatch, batchInventory = false, nil
-        vise.events.emit("outfit_bag.stash", "end")
-    end
-
     function ammo.tick()
         if not vise.events or not who or not me then return end
         if not listening then
@@ -2919,7 +2995,36 @@ do
         -- The ped handle can change during wardrobe and shop transitions.
         -- The reserve belongs to the protagonist, not the current handle.
         if active == who then
-            if next(pending) then
+            if queue and equipped == on then
+                local job = queue[queueIndex]
+                queueIndex = queueIndex + 1
+                if job then
+                    local cap = job.cap
+                    if not cap or cap == 0 then cap = limit("GET_MAX_AMMO_BY_TYPE", job.kind) end
+                    if not cap then
+                        local fallback = weaponLimits()
+                        cap = fallback[job.kind]
+                        if not cap and vise.weapon then
+                            local catalog = vise.weapon.catalog()
+                            if catalog.available then
+                                for _, gun in ipairs(catalog.weapons) do
+                                    if gun.default_ammo == job.kind then
+                                        cap = limit("GET_MAX_AMMO", gun.hash)
+                                        if cap then break end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if cap then reconcile(job.kind, cap, on) end
+                end
+                if queueIndex > #queue then
+                    queue, queueIndex = nil, 1
+                    finishBatch()
+                end
+                return
+            end
+            if next(pending) and equipped == on then
                 for _, job in pairs(pending) do
                     if not job.retry or clock >= job.retry then
                         job.retry = clock + (clock >= job.untilTime and 1 or 0.05)
@@ -2930,11 +3035,20 @@ do
             end
             if equipped == on then return end
         end
-        if active then ammo.stop() end
-        if clock < nextCheck then return end
-        nextCheck = clock + 3 -- back off when the plugin or catalog is unavailable
+        finishBatch()
+        queue, queueIndex = nil, 1
+        local same_who = active == who
+        if active and not same_who then ammo.stop() end
+        if not same_who and clock < nextCheck then return end
+        if not same_who then
+            nextCheck = clock + 3 -- back off when the plugin or catalog is unavailable
+        end
         local words = configure(on)
         if not words then
+            if same_who then
+                active, equipped = nil, nil
+                nextCheck = clock + 3
+            end
             if not warned then
                 warned = true
                 log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2.3")
@@ -2943,39 +3057,34 @@ do
         end
         active, equipped = who, on
         log("ammo: " .. who .. (on and " x2 " or " x1 ") .. words)
-        local fallback, catalog
         -- 1.2.3 supplies capacities alongside the hashes. Older plugins
         -- still use the per-weapon lookup, including the W-10 fallback.
-        if caps and #caps * 2 == #words then
-            batchInventory = inventoryId()
-            inBatch = true
-            vise.events.emit("outfit_bag.stash", "begin")
-        end
+        local hasCaps = caps and #caps * 2 == #words
+        local nextQueue = {}
         for i = 1, #words, 8 do
             local kind = tonumber(words:sub(i, i+7), 16)
             if kind then
-                local at = (i-1)/2 + 1
-                local cap = inBatch and tonumber(caps:sub(at, at+3), 16)
-                if not cap or cap == 0 then cap = limit("GET_MAX_AMMO_BY_TYPE", kind) end
-                if not cap then
-                    fallback = fallback or weaponLimits()
-                    cap = fallback[kind]
-                    if not cap and vise.weapon then
-                        catalog = catalog or vise.weapon.catalog()
-                        if catalog.available then
-                            for _, gun in ipairs(catalog.weapons) do
-                                if gun.default_ammo == kind then
-                                    cap = limit("GET_MAX_AMMO", gun.hash)
-                                    if cap then break end
-                                end
-                            end
-                        end
-                    end
+                local skip = false
+                if on then
+                    local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
+                    local saved = vise.storage.get(k)
+                    if not saved or saved == 0 then skip = true end
                 end
-                if cap then reconcile(kind, cap, on) end
+                if not skip then
+                    local at = (i-1)/2 + 1
+                    local cap = hasCaps and tonumber(caps:sub(at, at+3), 16) or nil
+                    table.insert(nextQueue, { kind = kind, cap = cap })
+                end
             end
         end
-        finishBatch()
+        if #nextQueue > 0 then
+            queue, queueIndex = nextQueue, 1
+            if hasCaps then
+                batchInventory = inventoryId()
+                inBatch = true
+                vise.events.emit("outfit_bag.stash", "begin")
+            end
+        end
     end
 
     local retryAfter = 0
@@ -3045,7 +3154,6 @@ local function tick(dt)
     if trunk.pressed() then
         local m = mine[who]
         m.on = not m.on
-        ammo.update()
         keep_bag(who)
         log(m.on and "taken out of the trunk" or "put back in the trunk")
         if m.on then

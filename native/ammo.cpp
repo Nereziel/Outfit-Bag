@@ -359,6 +359,32 @@ struct AmmoRecord {
     size_t count{};
 };
 
+#ifdef _WIN32
+// Skip uncommitted or non-readable pages once per region instead of faulting per slot.
+struct ReadableSpan {
+    uintptr_t start{}, end{};
+    bool ok = false;
+    bool covers(uintptr_t addr, size_t bytes) {
+        if (addr < 0x10000 || addr > 0x00007FFFFFFEFFFFULL - bytes) return false;
+        if (addr >= start && addr + bytes <= end) return ok;
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi))) {
+            start = addr;
+            end = addr + bytes;
+            ok = false;
+            return false;
+        }
+        start = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        end = start + mbi.RegionSize;
+        const DWORD p = mbi.Protect;
+        ok = mbi.State == MEM_COMMIT && (p & PAGE_GUARD) == 0 && (p & PAGE_NOACCESS) == 0 &&
+             (p & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                   PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+        return ok && addr + bytes <= end;
+    }
+};
+#endif
+
 // A batch lasts only for the synchronous Luau bag transition. Cache slot
 // candidates, never the record pointers or counts used for a write.
 struct OwnedSlots {
@@ -369,7 +395,7 @@ struct OwnedSlots {
     bool valid=false;
 
     template<class Read>
-    bool load(Read read) {
+    bool load(Read read, bool guardRegions = false) {
         uintptr_t pool{}, base{}, who{};
         uint32_t stride{}, n{};
         if (!read(gameBase+0xAB56E38,who) || !who ||
@@ -381,13 +407,24 @@ struct OwnedSlots {
         player=who;
         slots=n;
         count=0;
+#ifdef _WIN32
+        ReadableSpan poolSpan, ownerSpan;
+#endif
         for (uint32_t i=0; i<n; ++i) {
             uintptr_t obj=base+i*stride+0x350, vt{}, owner{}, entity{};
+#ifdef _WIN32
+            if (guardRegions && (!poolSpan.covers(obj, sizeof(vt)) || !poolSpan.covers(obj+0x11C8, sizeof(owner)))) continue;
+#else
+            (void)guardRegions;
+#endif
             // Empty slots often contain stale owner pointers. Check the
-            // object's vtable before following any of them.
-            if (read(obj,vt) && vt>=gameBase && vt-gameBase<0xB06D000 &&
-                read(obj+0x11C8,owner) && owner>=0x10000 &&
-                read(owner-0x70,entity) && entity==who)
+            // object's vtable and pointer alignment before following any of them.
+            if (!read(obj,vt) || vt<gameBase || vt-gameBase>=0xB06D000) continue;
+            if (!read(obj+0x11C8,owner) || owner<0x10070 || (owner%8)!=0) continue;
+#ifdef _WIN32
+            if (guardRegions && !ownerSpan.covers(owner-0x70, sizeof(entity))) continue;
+#endif
+            if (read(owner-0x70,entity) && entity==who)
                 indices[count++]=static_cast<uint16_t>(i);
         }
         valid=true;
@@ -398,9 +435,9 @@ OwnedSlots candidates;
 bool batching=false;
 
 template<class Read>
-AmmoRecord locate(uint32_t kind, Read read) {
+AmmoRecord locate(uint32_t kind, Read read, bool guardRegions = false) {
     if (!batching) candidates.valid=false;
-    if (!candidates.load(read)) return {};
+    if (!candidates.load(read, guardRegions)) return {};
     AmmoRecord found;
     for (size_t i=0; i<candidates.count; ++i) {
         auto object=candidates.block+candidates.indices[i]*0x11D0u+0x350;
@@ -467,7 +504,7 @@ void stash(void*, vise_str_view_t, vise_str_view_t json) {
 #ifdef _WIN32
     auto read=[](uintptr_t at,auto& value){ return readField(at,value); };
     if (!indexByHash.contains(w.kind)) return;
-    auto rec=locate(w.kind,read);
+    auto rec=locate(w.kind,read,true);
     if (!w.before && !w.cap) {
         if (rec.address) host.emit_event("outfit_bag.record",std::to_string(rec.total));
         return;
