@@ -130,3 +130,32 @@ rounds=rounds+5
 ammo.inspect()
 assert(report:find("(+5)",1,true) and events==before)
 print("read-only comparison passed")
+
+-- Lucia, Wortham W-10. GET_MAX_AMMO_BY_TYPE fails even though the
+-- equipped weapon exposes a usable cap. Do not invent rounds at 300.
+local pool, gun = 0x6C7D23B8, 0x241C85A2
+vise.events.emit=function(_,s)
+    cap=s==true and 600 or 300
+    if s~="stop" then ack("6C7D23B8") end
+end
+who,rounds="lucia",300
+function call(name,_,ped,a,b)
+    if name=="WEAPON::GET_MAX_AMMO_BY_TYPE" then assert(b==pool) return false end
+    if name=="WEAPON::GET_CURRENT_PED_WEAPON" then a[1]=gun return true end
+    if name=="WEAPON::_GET_CURRENT_PED_WEAPON_GUID" then return true end
+    if name=="WEAPON::_GET_CURRENT_AMMO_TYPE_FROM_GUID" then return pool end
+    if name=="WEAPON::GET_MAX_AMMO" then assert(b==gun) a[1]=cap return true end
+    assert(a==pool)
+    if name=="WEAPON::GET_PED_AMMO_BY_TYPE" then return rounds end
+    assert(name=="WEAPON::SET_PED_AMMO_BY_TYPE")
+    rounds=b
+end
+tick(true)
+assert(rounds==300 and cap==600)
+rounds=480
+tick(false)
+assert(rounds==300 and data.ammo_lucia_6C7D23B8==180)
+rounds=250
+tick(true)
+assert(rounds==430 and data.ammo_lucia_6C7D23B8==0)
+print("W-10 fallback passed")

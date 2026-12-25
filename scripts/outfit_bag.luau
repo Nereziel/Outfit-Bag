@@ -2661,6 +2661,37 @@ do
         return call("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", me, kind)
     end
 
+    local function limit(name, hash)
+        local out = buffer.create(4)
+        local ok, err = call("WEAPON::"..name, "h,buf,u32->b", me, out, hash)
+        local n = buffer.readi32(out, 0)
+        if ok and n > 0 and n <= 200000 then return n end
+        return nil, err or ("result=" .. tostring(ok) .. " out=" .. tostring(n))
+    end
+
+    -- Match VISE Menu's fallback when the ammo-type native returns false.
+    -- Build the mapping lazily and only on a bag/character transition.
+    local function weaponLimits()
+        local result = {}
+        local function add(kind, weapon)
+            if not kind or kind == 0 or result[kind] then return end
+            result[kind] = limit("GET_MAX_AMMO", weapon)
+        end
+        local current, guid = buffer.create(4), buffer.create(16)
+        if call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", me, current, 0, false) then
+            local weapon = buffer.readu32(current, 0)
+            local kind
+            if call("WEAPON::_GET_CURRENT_PED_WEAPON_GUID", "h,buf->b", me, guid) then
+                kind = call("WEAPON::_GET_CURRENT_AMMO_TYPE_FROM_GUID", "h,buf->u32", me, guid)
+            end
+            if not kind or kind == 0 then
+                kind = call("WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON", "h,u32->u32", me, weapon)
+            end
+            add(kind, weapon)
+        end
+        return result
+    end
+
     -- One read-only sample on demand. Match VISE Menu's equipped GUID first:
     -- the weapon's default slot can point at a different ammo type.
     local previous
@@ -2684,12 +2715,7 @@ do
             tell("No ammo type. Equip a firearm.")
             return
         end
-        local function limit(name, hash)
-            local out = buffer.create(4)
-            if call("WEAPON::"..name, "h,buf,u32->b", me, out, hash) then return buffer.readi32(out, 0) end
-            return "?"
-        end
-        local typeMax = limit("GET_MAX_AMMO_BY_TYPE", kind)
+        local typeMax, typeError = limit("GET_MAX_AMMO_BY_TYPE", kind)
         local weaponMax = limit("GET_MAX_AMMO", weapon)
         local amount = quantity(kind)
         local clip, reserve = "?", "?"
@@ -2714,9 +2740,9 @@ do
         end
         previous = {id=id, bag=bagState, amount=amount}
         local summary = string.format("Bag %s | ammo %s%s | max type/weapon %s/%s | clip %s | reserve %s",
-            bagState, tostring(amount or "?"), delta, tostring(typeMax), tostring(weaponMax), tostring(clip), tostring(reserve))
+            bagState, tostring(amount or "?"), delta, tostring(typeMax or "?"), tostring(weaponMax or "?"), tostring(clip), tostring(reserve))
         log("ammo-check " .. id .. " " .. summary .. " inventory=" .. items(false) ..
-            " incl_disabled=" .. items(true) .. " active=" .. tostring(active) ..
+            " incl_disabled=" .. items(true) .. " typeQuery=" .. tostring(typeError or "ok") .. " active=" .. tostring(active) ..
             " multiplier=" .. (equipped and "2" or "1") .. " pending=" .. tostring(next(pending) ~= nil))
         tell(summary)
     end
@@ -2793,12 +2819,27 @@ do
         end
         active, equipped = who, on
         log("ammo: " .. who .. (on and " x2 " or " x1 ") .. words)
+        local fallback, catalog
         for i = 1, #words, 8 do
             local kind = tonumber(words:sub(i, i+7), 16)
-            local out = buffer.create(8)
-            if kind and call("WEAPON::GET_MAX_AMMO_BY_TYPE", "h,buf,u32->b", me, out, kind) then
-                local limit = buffer.readi32(out, 0)
-                if limit > 0 and limit <= 200000 then reconcile(kind, limit, on) end
+            if kind then
+                local cap = limit("GET_MAX_AMMO_BY_TYPE", kind)
+                if not cap then
+                    fallback = fallback or weaponLimits()
+                    cap = fallback[kind]
+                    if not cap and vise.weapon then
+                        catalog = catalog or vise.weapon.catalog()
+                        if catalog.available then
+                            for _, gun in ipairs(catalog.weapons) do
+                                if gun.default_ammo == kind then
+                                    cap = limit("GET_MAX_AMMO", gun.hash)
+                                    if cap then break end
+                                end
+                            end
+                        end
+                    end
+                end
+                if cap then reconcile(kind, cap, on) end
             end
         end
     end
