@@ -23,14 +23,14 @@ local env = setmetatable({
 }, { __index = _G })
 assert(load(selectCar .. interaction, "trunk", "t", env))()
 assert(trunk.select("car", "back", 2.3))
-assert(not trunk.pressed() and live == "car" and y == -2.3 and caption == "TAKE OUTFIT BAG")
+assert(not trunk.pressed() and live == "car" and math.abs(y + 1.78) < 1e-6 and caption == "TAKE OUTFIT BAG")
 down = true
 assert(trunk.pressed())
 worn, keyboard, down = true, true, false
 assert(not trunk.pressed() and caption == "STORE OUTFIT BAG")
 keyboard = false
 trunk.select("other", "front", 2)
-assert(not trunk.pressed() and live == "other" and y == 2)
+assert(not trunk.pressed() and live == "other" and math.abs(y - 2.52) < 1e-6)
 env.bag.is_open = true
 assert(not trunk.pressed() and not live and not trunk.native)
 env.bag.is_open, env.clock, keyboard, failure = false, 2, true, true

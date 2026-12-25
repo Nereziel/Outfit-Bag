@@ -2958,7 +2958,8 @@ do
                 end
                 return
             end
-            if next(pending) and equipped == on then
+            -- Confirm the previous transfer before changing the cap, even on a rapid toggle.
+            if next(pending) then
                 for _, job in pairs(pending) do
                     if not job.retry or clock >= job.retry then
                         job.retry = clock + (clock >= job.untilTime and 1 or 0.05)

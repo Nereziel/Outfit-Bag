@@ -35,9 +35,11 @@ end
 local ammo=assert(load(code.." return ammo"))()
 local function tick(wear)
     on=wear
-    clock=clock+0.1
-    ammo.tick()
-    ammo.tick()
+    -- Configure, process up to two pools, then confirm delayed writes.
+    for frame=1,4 do
+        clock=clock+0.025
+        ammo.tick()
+    end
 end
 tick(false)
 assert(rounds==100 and writes==1)
@@ -214,7 +216,10 @@ print("direct record and stale inventory passed")
 local capsAck, inside, ids = nil,false,0
 local livePools={["6C7D23B8"]=600,["743D4F54"]=145}
 who="jason"
-function call(name)
+function call(name,_,ped,kind)
+    if name=="WEAPON::GET_PED_AMMO_BY_TYPE" then
+        return assert(livePools[string.format("%08X",kind)])
+    end
     assert(name=="INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED",name)
     ids=ids+1
     return 123
