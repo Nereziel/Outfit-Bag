@@ -218,6 +218,7 @@ bool swapCount(uintptr_t at, uint64_t from, uint64_t to) {
 void applyContainers(bool on) {
     containers(on, [](uintptr_t a, auto& v){ return readField(a,v); }, swapCount,
         [](uint32_t hash,uint64_t from,uint64_t to,const char* status) {
+            if (std::strcmp(status,"applied")==0 || std::strcmp(status,"restored")==0) return;
             char line[160];
             std::snprintf(line,sizeof(line),"outfit_bag: ammo-container %08X %llu -> %llu %s",
                 hash,static_cast<unsigned long long>(from),static_cast<unsigned long long>(to),status);
@@ -358,17 +359,52 @@ struct AmmoRecord {
     size_t count{};
 };
 
+// A batch lasts only for the synchronous Luau bag transition. Cache slot
+// candidates, never the record pointers or counts used for a write.
+struct OwnedSlots {
+    uintptr_t block{}, player{};
+    uint32_t slots{};
+    std::array<uint16_t,4096> indices{};
+    size_t count{};
+    bool valid=false;
+
+    template<class Read>
+    bool load(Read read) {
+        uintptr_t pool{}, base{}, who{};
+        uint32_t stride{}, n{};
+        if (!read(gameBase+0xAB56E38,who) || !who ||
+            !read(gameBase+0xABBE940,pool) || !pool || !read(pool,base) || !base ||
+            !read(pool+8,stride) || stride!=0x11D0 ||
+            !read(pool+12,n) || !n || n>indices.size()) return false;
+        if (valid && base==block && player==who && n==slots) return true;
+        block=base;
+        player=who;
+        slots=n;
+        count=0;
+        for (uint32_t i=0; i<n; ++i) {
+            uintptr_t obj=base+i*stride+0x350, vt{}, owner{}, entity{};
+            // Empty slots often contain stale owner pointers. Check the
+            // object's vtable before following any of them.
+            if (read(obj,vt) && vt>=gameBase && vt-gameBase<0xB06D000 &&
+                read(obj+0x11C8,owner) && owner>=0x10000 &&
+                read(owner-0x70,entity) && entity==who)
+                indices[count++]=static_cast<uint16_t>(i);
+        }
+        valid=true;
+        return true;
+    }
+};
+OwnedSlots candidates;
+bool batching=false;
+
 template<class Read>
 AmmoRecord locate(uint32_t kind, Read read) {
-    uintptr_t pool{}, block{}, player{};
-    uint32_t stride{}, slots{};
-    if (!read(gameBase+0xAB56E38,player) || !player ||
-        !read(gameBase+0xABBE940,pool) || !pool || !read(pool,block) || !block ||
-        !read(pool+8,stride) || stride!=0x11D0 ||
-        !read(pool+12,slots) || slots==0 || slots>4096) return {};
+    if (!batching) candidates.valid=false;
+    if (!candidates.load(read)) return {};
     AmmoRecord found;
-    for (uint32_t i=0; i<slots; ++i) {
-        auto object=block+i*stride+0x350;
+    for (size_t i=0; i<candidates.count; ++i) {
+        auto object=candidates.block+candidates.indices[i]*0x11D0u+0x350;
+        auto player=candidates.player;
         uintptr_t owner{}, entity{}, vt{}, ptr{};
         uint32_t gun{}, mag{}, total{}, size{};
         if (!read(object+0x11C8,owner) || owner<0x10000 ||
@@ -415,6 +451,11 @@ bool swapRounds(uintptr_t address,uint32_t old,uint32_t value) {
 
 void stash(void*, vise_str_view_t, vise_str_view_t json) {
     auto message=vise::view(json);
+    if (message=="\"begin\"" || message=="\"end\"") {
+        batching=message=="\"begin\"";
+        candidates.valid=false;
+        return;
+    }
     if (message.size()!=34 || message.front()!='"' || message.back()!='"') return;
     Withdrawal w;
     const char* p=message.data()+1;
@@ -424,14 +465,15 @@ void stash(void*, vise_str_view_t, vise_str_view_t json) {
         p+=8;
     }
 #ifdef _WIN32
-    auto cell=findContainer(w.kind,[](uintptr_t at,auto& value){return readField(at,value);});
     auto read=[](uintptr_t at,auto& value){ return readField(at,value); };
-    if (!indexByHash.contains(w.kind) || !cell.address) return;
+    if (!indexByHash.contains(w.kind)) return;
     auto rec=locate(w.kind,read);
     if (!w.before && !w.cap) {
         if (rec.address) host.emit_event("outfit_bag.record",std::to_string(rec.total));
         return;
     }
+    auto cell=findContainer(w.kind,read);
+    if (!cell.address) return;
     const bool down=allowed(w,cell.value);
     const bool up=enabled.load() && w.before<w.cap && w.cap<=cell.value && w.cap<=600;
     const char* status="invalid stock cap";
@@ -449,6 +491,8 @@ void stash(void*, vise_str_view_t, vise_str_view_t json) {
 }
 
 void receive(void*, vise_str_view_t, vise_str_view_t json) {
+    batching=false;
+    candidates.valid=false;
     auto request = vise::view(json);
     if (request != "true") {
         enabled.store(false);
@@ -464,13 +508,20 @@ void receive(void*, vise_str_view_t, vise_str_view_t json) {
     const auto& catalog = cached;
     // Restore reserves only into confirmed expanded pools. On removal,
     // check every pool so prior saves and previous builds can be reconciled.
+    std::string caps = "\"";
     std::string payload = "\"";
     for (size_t i=0; i<catalog.size; ++i) {
         if (request=="true" && !owned[i].address) continue;
+        const auto limit = request=="true" ? owned[i].value*2 :
+            findContainer(catalog.kinds[i],[](uintptr_t at,auto& v){return readField(at,v);}).value;
+        const auto cap = limit<=600 ? limit : 0;
+        for (int bit=12; bit>=0; bit-=4) caps += "0123456789ABCDEF"[(cap >> bit) & 15];
         for (int bit=28; bit>=0; bit-=4)
             payload += "0123456789ABCDEF"[(catalog.kinds[i] >> bit) & 15];
     }
     payload += '"';
+    caps += '"';
+    host.emit_event("outfit_bag.ammo.caps", caps);
     host.emit_event("outfit_bag.ammo.ready", payload);
 #endif
 }
@@ -484,7 +535,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     if (host.target_image(&image) != VISE_OK || vise::view(image.build) != "1.0.2.1")
         return VISE_ERR_NOT_SUPPORTED;
     gameBase = image.base_address;
-    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.2.2", "Nereziel"); st != VISE_OK) return st;
+    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.2.3", "Nereziel"); st != VISE_OK) return st;
     constexpr uint8_t expected[] = {0x56,0x57,0x48,0x81,0xec,0x98,0,0,0};
     if (auto st = host.register_hook(0x149E500, &capacity, &original, &hook, expected); st != VISE_OK)
         return st;

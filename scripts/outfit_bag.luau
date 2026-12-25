@@ -2640,10 +2640,11 @@ end
 local ammo = {}
 do
     local listening, active, nextCheck, warned = false, nil, 0, false
+    local caps, inBatch, batchInventory
     local reply, equipped, pending = nil, nil, {}
 
     local function configure(on)
-        reply = nil
+        reply, caps = nil, nil
         vise.events.emit("outfit_bag.ammo", on)
         return reply
     end
@@ -2756,8 +2757,13 @@ do
         tell(summary)
     end
 
+    local function inventoryId()
+        if inBatch then return batchInventory end
+        return call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", me)
+    end
+
     local function inventoryCount(kind)
-        local id = call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", me)
+        local id = inventoryId()
         if not id or id == -1 then return nil end
         local n = call("INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID", "i32,u32,b->i32", id, kind, false)
         return n, id
@@ -2769,14 +2775,11 @@ do
         local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
         local saved = vise.storage.get(k)
         if on and (not saved or saved == 0) then return end
-        local current = quantity(kind)
-        local actual, inventory = inventoryCount(kind)
-        if not on and actual and actual >= 0 then current = actual end
+        local inventory = inventoryId()
+        if inventory == -1 then inventory = nil end
         local direct
-        if inventory and not pending[k] then
-            direct = record(inventory, kind)
-            if direct then current = direct end
-        end
+        if inventory and not pending[k] then direct = record(inventory, kind) end
+        local current = direct or (not on and inventoryCount(kind)) or quantity(kind)
         if not current or current < 0 then return end
         if type(saved) == "table" then
             local job = pending[k]
@@ -2821,11 +2824,20 @@ do
         end
     end
 
+    local function finishBatch()
+        if not inBatch then return end
+        inBatch, batchInventory = false, nil
+        vise.events.emit("outfit_bag.stash", "end")
+    end
+
     function ammo.tick()
         if not vise.events or not who or not me then return end
         if not listening then
             vise.events.on("outfit_bag.record", function(n)
                 if type(n) == "number" and n >= 0 and n <= 100000 then recordReply = n end
+            end)
+            vise.events.on("outfit_bag.ammo.caps", function(values)
+                if type(values) == "string" then caps = values end
             end)
             vise.events.on("outfit_bag.ammo.ready", function(words)
                 if type(words) == "string" and #words > 0 and #words % 8 == 0 then reply = words end
@@ -2854,17 +2866,26 @@ do
         if not words then
             if not warned then
                 warned = true
-                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2.2")
+                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2.3")
             end
             return
         end
         active, equipped = who, on
         log("ammo: " .. who .. (on and " x2 " or " x1 ") .. words)
         local fallback, catalog
+        -- 1.2.3 supplies capacities alongside the hashes. Older plugins
+        -- still use the per-weapon lookup, including the W-10 fallback.
+        if caps and #caps * 2 == #words then
+            batchInventory = inventoryId()
+            inBatch = true
+            vise.events.emit("outfit_bag.stash", "begin")
+        end
         for i = 1, #words, 8 do
             local kind = tonumber(words:sub(i, i+7), 16)
             if kind then
-                local cap = limit("GET_MAX_AMMO_BY_TYPE", kind)
+                local at = (i-1)/2 + 1
+                local cap = inBatch and tonumber(caps:sub(at, at+3), 16)
+                if not cap or cap == 0 then cap = limit("GET_MAX_AMMO_BY_TYPE", kind) end
                 if not cap then
                     fallback = fallback or weaponLimits()
                     cap = fallback[kind]
@@ -2883,6 +2904,7 @@ do
                 if cap then reconcile(kind, cap, on) end
             end
         end
+        finishBatch()
     end
 
     local retryAfter = 0
@@ -2890,6 +2912,7 @@ do
         if clock < retryAfter then return end
         local ok, err = pcall(ammo.tick)
         if not ok then
+            pcall(finishBatch)
             retryAfter = clock + 5
             log("ammo: " .. tostring(err))
         end

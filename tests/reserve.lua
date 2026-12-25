@@ -208,3 +208,42 @@ assert(live==550 and data.ammo_lucia_6C7D23B8==0)
 tick(false)
 assert(live==300 and data.ammo_lucia_6C7D23B8==250)
 print("direct record and stale inventory passed")
+
+-- Two types, distinct caps, one inventory ID and no weapon-catalog
+-- fallback. The record query and transfer must share the same batch.
+local capsAck, inside, ids = nil,false,0
+local livePools={["6C7D23B8"]=600,["743D4F54"]=145}
+who="jason"
+function call(name)
+    assert(name=="INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED",name)
+    ids=ids+1
+    return 123
+end
+vise.events.on=function(name,fn)
+    if name=="outfit_bag.record" then recordAck=fn
+    elseif name=="outfit_bag.ammo.caps" then capsAck=fn
+    else ack=fn end
+end
+vise.events.emit=function(name,s)
+    if name=="outfit_bag.stash" then
+        if s=="begin" then assert(not inside) inside=true return end
+        if s=="end" then assert(inside) inside=false return end
+        assert(inside)
+        local id=s:sub(9,16)
+        local old,target=tonumber(s:sub(17,24),16),tonumber(s:sub(25),16)
+        if target~=0 then assert(livePools[id]==old) livePools[id]=target end
+        recordAck(livePools[id])
+    elseif s~="stop" then
+        capsAck(s and "025800C8" or "012C0064")
+        ack("6C7D23B8743D4F54")
+    end
+end
+ammo=assert(load(code.." return ammo"))()
+for i=1,100 do
+    tick(false)
+    assert(not inside and livePools["6C7D23B8"]==300 and livePools["743D4F54"]==100)
+    tick(true)
+    assert(not inside and livePools["6C7D23B8"]==600 and livePools["743D4F54"]==145)
+end
+assert(ids==200)
+print("batched caps, two ammo types and 100 round trips passed")

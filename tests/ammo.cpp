@@ -120,6 +120,21 @@ int main() {
     assert(memory.at(rec)==300 && memory.at(rec-4)==50);
     assert(memory.at(obj+0x1198)==((300u<<16)|123));
     assert(changeTotal(locate(smg,read),300,600,read,swap));
+    // A full pool, one owned gun. Repeated lookups must not visit all
+    // 4096 slots for each ammo kind, even if the type is absent.
+    memory[0x4000C]=4096;
+    reads=0;
+    for (int i=0;i<16;++i) locate(i%2 ? smg : 42,read);
+    int unbatched=reads;
+    reads=0;
+    batching=true;
+    candidates.valid=false;
+    for (int i=0;i<16;++i) {
+        auto result=locate(i%2 ? smg : 42,read);
+        assert(result.address==(i%2 ? rec : 0));
+    }
+    assert(reads<unbatched/10);
+    std::printf("16 lookups: %d reads individually, %d batched\n",unbatched,reads);
     memory[0x60000]=0x999999;
     assert(!locate(smg,read).address);
     Index collisions;
