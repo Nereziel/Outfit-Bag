@@ -114,7 +114,9 @@ if (Has $here 'scripts\outfit_bag.luau') {
     if ($m) { $version = $m.Matches[0].Groups[1].Value }
 }
 Say "Outfit-Bag $version" 'White'
-foreach ($part in 'mods\stream\addon', 'mods\textures\outfit_bag', 'scripts\outfit_bag', 'scripts\outfit_bag.luau') {
+$parts = @('mods\stream\addon', 'mods\textures\outfit_bag', 'scripts\outfit_bag', 'scripts\outfit_bag.luau')
+if (Has $here 'plugins\outfit-bag-ammo.asi') { $parts += 'plugins\outfit-bag-ammo.asi' }
+foreach ($part in $parts) {
     if (-not (Has $here $part)) { Stop-Install "$part is missing beside the installer. Right-click the ZIP, choose `"Extract All`", and run Install.cmd in the new folder." }
 }
 
@@ -191,11 +193,11 @@ if ((Test-Path -LiteralPath $script) -and (Get-FileHash -LiteralPath $script).Ha
     Say 'Your previous script is kept as scripts\outfit_bag.luau.old'
 }
 $count = 0
-foreach ($part in 'mods\stream\addon', 'mods\textures\outfit_bag', 'scripts\outfit_bag', 'scripts\outfit_bag.luau') {
+foreach ($part in $parts) {
     $from = Join-Path $here $part
     $to = Join-Path $Runner $part
     $files = @(Get-ChildItem -LiteralPath $from -File)
-    $folder = if ($part -like '*.luau') { Split-Path $to } else { $to }
+    $folder = if ($part -like '*.luau' -or $part -like '*.asi') { Split-Path $to } else { $to }
     New-Item -ItemType Directory -Force $folder | Out-Null
     foreach ($f in $files) {
         $new = Join-Path $folder $f.Name

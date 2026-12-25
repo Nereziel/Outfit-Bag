@@ -1,0 +1,35 @@
+name: Outfit Bag with ammo
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: 80775366c270265d57dd6fc64bac01199b956929
+          path: sdk
+          sparse-checkout: sdk/include
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Test and build Windows plugin
+        shell: cmd
+        run: |
+          cl /std:c++20 /EHsc /Isdk\sdk\include tests\ammo.cpp /Fe:test.exe || exit /b 1
+          test.exe || exit /b 1
+          mkdir plugins
+          cl /std:c++20 /EHsc /O2 /MT /LD /Isdk\sdk\include native\ammo.cpp /link /OUT:plugins\outfit-bag-ammo.asi || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Outfit-Bag-ammo
+          path: |
+            plugins/*.asi
+            scripts/
+            mods/
+            Install.*
+            README.md
+            LICENSE
