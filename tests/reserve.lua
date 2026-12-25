@@ -22,6 +22,7 @@ function log() end
 function has_bag() return on end
 function call(name,_,ped,a,b)
     calls=calls+1
+    if name=="INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED" then return nil end
     if name=="WEAPON::GET_MAX_AMMO_BY_TYPE" then assert(b==42) a[1]=cap return true end
     assert(a==42)
     if name=="WEAPON::GET_PED_AMMO_BY_TYPE" then return rounds end
@@ -134,12 +135,21 @@ print("read-only comparison passed")
 -- Lucia, Wortham W-10. GET_MAX_AMMO_BY_TYPE fails even though the
 -- equipped weapon exposes a usable cap. Do not invent rounds at 300.
 local pool, gun = 0x6C7D23B8, 0x241C85A2
-vise.events.emit=function(_,s)
+local withdrawals,refuse=0,false
+vise.events.emit=function(event,s)
+    if event=="outfit_bag.stash" then
+        withdrawals=withdrawals+1
+        assert(s==string.format("C00000026C7D23B8%08X0000012C",rounds))
+        if not refuse then rounds=300 end
+        return
+    end
     cap=s==true and 600 or 300
     if s~="stop" then ack("6C7D23B8") end
 end
 who,rounds="lucia",300
 function call(name,_,ped,a,b)
+    if name=="INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED" then return -1073741822 end
+    if name=="INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID" then return rounds end
     if name=="WEAPON::GET_MAX_AMMO_BY_TYPE" then assert(b==pool) return false end
     if name=="WEAPON::GET_CURRENT_PED_WEAPON" then a[1]=gun return true end
     if name=="WEAPON::_GET_CURRENT_PED_WEAPON_GUID" then return true end
@@ -159,3 +169,17 @@ rounds=250
 tick(true)
 assert(rounds==430 and data.ammo_lucia_6C7D23B8==0)
 print("W-10 fallback passed")
+
+-- Loading the reported save with 600 in inventory and the bag already off.
+rounds=600
+ammo=assert(load(code.." return ammo"))()
+tick(false)
+assert(rounds==300 and data.ammo_lucia_6C7D23B8==300)
+tick(true)
+assert(rounds==600 and data.ammo_lucia_6C7D23B8==0)
+refuse=true
+tick(false)
+clock=clock+3
+tick(false)
+assert(rounds==600 and data.ammo_lucia_6C7D23B8==0 and withdrawals==3)
+print("600 -> 300 -> 600 and rejected withdrawal passed")

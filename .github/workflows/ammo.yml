@@ -36,6 +36,7 @@ jobs:
           name: Outfit-Bag-ammo
           path: |
             native/Rushzel-LICENSE.txt
+            native/VISE-LICENSE.txt
             plugins/*.asi
             scripts/
             mods/

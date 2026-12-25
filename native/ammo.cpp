@@ -2,6 +2,7 @@
 // (src/ammo.rs). VISE owns the hook and restores it on unload.
 #include <vise.hpp>
 #include <array>
+#include <charconv>
 #include <cstdio>
 #include <atomic>
 #include <string>
@@ -14,7 +15,7 @@
 
 namespace {
 vise::Host host(nullptr);
-vise_handle_t hook{}, subscription{};
+vise_handle_t hook{}, subscription{}, stashSubscription{};
 // Adapted from Rushzel/rushzel-qol src/guns.rs (see Rushzel-LICENSE.txt).
 // The carry check uses the item at WeaponInfo + 0xF0, not necessarily
 // the default slot reported by the Luau catalog at +0x110.
@@ -231,6 +232,130 @@ int64_t capacity(uintptr_t owner, uintptr_t item, uintptr_t c, uintptr_t d) {
     return base;
 }
 
+// Adapted from the VISE 1.0.2.1 item-removal transaction layout in
+// core/src/cash.cpp and core/include/vise/cash.hpp (VISE-LICENSE.txt).
+// Only an identified firearm pool above its restored stock cap is eligible.
+struct Withdrawal { uint32_t inventory{}, kind{}, before{}, cap{}; };
+bool allowed(const Withdrawal& w, uint64_t liveCap) {
+    return !enabled.load() && w.inventory!=0xffffffffu &&
+           indexByHash.contains(w.kind) && liveCap==w.cap &&
+           (w.cap==80 || w.cap==100 || w.cap==200 || w.cap==300) &&
+           w.before>w.cap && w.before<=2*w.cap;
+}
+
+struct alignas(16) Stacks {
+    uint32_t capacity=4, count=0;
+    uint8_t* data=nullptr;
+    uint8_t own[4*0x38]{};
+};
+struct Removal {
+    uint64_t unused[2]{};
+    uint32_t reason=0x3B8F078A, flags=0;
+    uint8_t instance[16]{};
+    int64_t amount=0;
+    uint32_t item=0, pad=0;
+};
+static_assert(offsetof(Removal,amount)==0x28 && offsetof(Removal,item)==0x30);
+
+bool selectStack(const Withdrawal& w, const Stacks& stacks, Removal& op) {
+    // Refuse ambiguous/split stacks. Never delete a weapon or a whole stack.
+    if (stacks.count!=1 || !stacks.data) return false;
+    int64_t selected{};
+    std::memcpy(&selected,stacks.data+0x20,8);
+    if (selected!=int64_t(w.before)-w.cap || selected<=0) return false;
+    op.amount=selected;
+    op.item=w.kind;
+    std::memcpy(op.instance,stacks.data+0x10,16);
+    for (auto byte:op.instance) if (byte) return true;
+    return false;
+}
+
+#ifdef _WIN32
+// Match the exact build's function prefixes before calling the inventory API.
+bool removalAPI() {
+    struct Check { uintptr_t rva; uint8_t bytes[8]; };
+    constexpr Check checks[] = {
+        {0x02EDE700,{0x48,0x8B,0x05,0x31,0x87,0xC7,0x07,0x48}},
+        {0x00B44D50,{0x56,0x57,0x53,0x48,0x83,0xEC,0x20,0x48}},
+        {0x00129270,{0x48,0x89,0xD0,0x48,0x85,0xD2,0x74,0x0A}},
+        {0x02EC22C0,{0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57}},
+        {0x02EC2410,{0x48,0x83,0xEC,0x28,0x89,0xD0,0x48,0x8D}},
+        {0x05B66D00,{0xE9,0x8B,0xBC,0x21,0xFC,0xCC,0xCC,0xCC}},
+        {0x00DAABA0,{0x56,0x57,0x53,0x48,0x83,0xEC,0x20,0x48}},
+        {0x04D9C130,{0xE9,0x1B,0x00,0x00,0x00,0xCC,0xCC,0xCC}}
+    };
+    for (auto& check: checks) {
+        uint64_t actual{};
+        if (!readField(gameBase+check.rva,actual) || std::memcmp(&actual,check.bytes,8)) return false;
+    }
+    return true;
+}
+
+template<class Fn> Fn* gameFn(uintptr_t rva) { return reinterpret_cast<Fn*>(gameBase+rva); }
+
+const char* submit(const Withdrawal& w) {
+    if (!removalAPI()) return "unsupported build";
+    uintptr_t manager{}, storage{}, query{};
+    uint32_t id{}, none{};
+    if (!readField(gameBase+0x0A922BD8,manager) || !manager ||
+        !readField(gameBase+0x0AB3CD80,none)) return "inventory unavailable";
+    auto inv=gameFn<uintptr_t()>(0x02EDE700)();
+    if (!inv) return "inactive inventory";
+    uint32_t owner{};
+    if (!readField(inv+8,owner)) return "missing owner";
+    if (owner!=w.inventory && gameFn<uintptr_t(uintptr_t,uint32_t)>(0x00B44D50)(manager,w.inventory)!=inv)
+        return "inventory mismatch";
+    if (!readField(inv+0x0C,id) ||
+        !readField(inv+0x10,storage) || !readField(inv+0x198,query) || query<0x10000 ||
+        !gameFn<uint32_t(uint32_t,uintptr_t)>(0x00129270)(id,storage)) return "inventory not ready";
+
+    Stacks stacks{};
+    stacks.data=stacks.own;
+    auto find=gameFn<uint8_t(uintptr_t,uint32_t,int64_t,Stacks*,void*,void*)>(0x02EC22C0);
+    Removal op{};
+    bool ok=find(query,w.kind,w.before-w.cap,&stacks,nullptr,nullptr) && selectStack(w,stacks,op);
+    if (stacks.data && stacks.data!=stacks.own) gameFn<void(void*)>(0x04D9C130)(stacks.data);
+    if (!ok) return "no exact stack";
+
+    auto tx=gameFn<uint64_t(uintptr_t,uint32_t,uint8_t,uint32_t)>(0x02EC2410)(query,op.reason,0,0);
+    if (tx<0x10000) return "no transaction";
+    if (!gameFn<uint8_t(uint64_t,Removal*,uint8_t)>(0x05B66D00)(tx,&op,0)) {
+        auto vt=*reinterpret_cast<uintptr_t**>(tx);
+        if (vt && vt[9]) reinterpret_cast<void(*)(uint64_t)>(vt[9])(tx);
+        if (vt && vt[3]) reinterpret_cast<void(*)(uint64_t,uint32_t)>(vt[3])(tx,1);
+        return "refused";
+    }
+    auto result=none;
+    gameFn<void(uintptr_t,uint32_t*,uint64_t*)>(0x00DAABA0)(query,&result,&tx);
+    return result!=none ? "submitted" : "not committed";
+}
+
+const char* guardedSubmit(const Withdrawal& w) {
+    __try { return submit(w); }
+    __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION ?
+             EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { return "inventory fault"; }
+}
+#endif
+
+void stash(void*, vise_str_view_t, vise_str_view_t json) {
+    auto message=vise::view(json);
+    if (message.size()!=34 || message.front()!='"' || message.back()!='"') return;
+    Withdrawal w;
+    const char* p=message.data()+1;
+    for (auto field : {&w.inventory,&w.kind,&w.before,&w.cap}) {
+        auto r=std::from_chars(p,p+8,*field,16);
+        if (r.ec!=std::errc{} || r.ptr!=p+8) return;
+        p+=8;
+    }
+#ifdef _WIN32
+    auto cell=findContainer(w.kind,[](uintptr_t at,auto& value){return readField(at,value);});
+    const char* status=allowed(w,cell.value) ? guardedSubmit(w) : "invalid stock cap";
+    char line[160];
+    std::snprintf(line,sizeof(line),"outfit_bag: ammo-stash %08X %u -> %u %s",w.kind,w.before,w.cap,status);
+    host.log(VISE_LOG_INFO,line);
+#endif
+}
+
 void receive(void*, vise_str_view_t, vise_str_view_t json) {
     auto request = vise::view(json);
     if (request != "true") {
@@ -267,10 +392,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     if (host.target_image(&image) != VISE_OK || vise::view(image.build) != "1.0.2.1")
         return VISE_ERR_NOT_SUPPORTED;
     gameBase = image.base_address;
-    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.2.0", "Nereziel"); st != VISE_OK) return st;
+    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.2.1", "Nereziel"); st != VISE_OK) return st;
     constexpr uint8_t expected[] = {0x56,0x57,0x48,0x81,0xec,0x98,0,0,0};
     if (auto st = host.register_hook(0x149E500, &capacity, &original, &hook, expected); st != VISE_OK)
         return st;
+    if (auto st=host.subscribe_event("outfit_bag.stash",&stash,nullptr,&stashSubscription); st!=VISE_OK) return st;
     return host.subscribe_event("outfit_bag.ammo", &receive, nullptr, &subscription);
 }
 

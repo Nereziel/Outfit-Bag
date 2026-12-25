@@ -2747,11 +2747,23 @@ do
         tell(summary)
     end
 
+    local function inventoryCount(kind)
+        local id = call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", me)
+        if not id or id == -1 then return nil end
+        local n = call("INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID", "i32,u32,b->i32", id, kind, false)
+        return n, id
+    end
+
     -- Journal before submitting an inventory transaction. A reload can finish
     -- an interrupted transfer by comparing its endpoints with live inventory.
     local function reconcile(kind, cap, on)
         local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
         local current = quantity(kind)
+        local inventory
+        if not on then
+            local actual, id = inventoryCount(kind)
+            if actual and actual >= 0 then current, inventory = actual, id end
+        end
         if not current or current < 0 then return end
         local saved = vise.storage.get(k)
         if type(saved) == "table" then
@@ -2761,15 +2773,19 @@ do
                 -- Only credit the part actually moved, never unrelated purchases or shots.
                 current = math.clamp(current, math.min(saved.start, saved.target), math.max(saved.start, saved.target))
             end
+            -- A partial decrease may be gunfire while a request was refused.
+            -- Credit only the exact requested withdrawal, never spent rounds.
             local left = saved.reserve + saved.start - current
+            if saved.target < saved.start and current ~= saved.target then left = saved.reserve end
             if not store(k, left) then return end
             pending[k] = nil
             if job then
+                log(string.format("ammo-transfer %s %d -> %d target=%d stored=%d", k, saved.start, current, saved.target, left))
                 if current ~= saved.target then log("incomplete ammo transfer " .. k) end
                 return
             end
             saved = left
-            current = quantity(kind)
+            current = (not on and inventoryCount(kind)) or quantity(kind)
             if not current or current < 0 then return end
         end
         local reserve = saved or 0
@@ -2780,7 +2796,14 @@ do
             return
         end
         pending[k] = {kind=kind, cap=cap, on=on, untilTime=clock+2}
-        call("WEAPON::SET_PED_AMMO_BY_TYPE", "h,u32,i32,u32->", me, kind, target, 0xE5191663)
+        if not on and inventory then
+            -- SET_PED_AMMO_BY_TYPE can add rounds but ignores decreases on 1.0.2.1.
+            -- Request only the surplus, never removal of the entire item.
+            vise.events.emit("outfit_bag.stash", string.format("%08X%08X%08X%08X",
+                inventory % 4294967296, kind, current, target))
+        else
+            call("WEAPON::SET_PED_AMMO_BY_TYPE", "h,u32,i32,u32->", me, kind, target, 0xE5191663)
+        end
     end
 
     function ammo.tick()
@@ -2813,7 +2836,7 @@ do
         if not words then
             if not warned then
                 warned = true
-                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2")
+                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2.1")
             end
             return
         end
