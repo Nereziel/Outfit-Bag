@@ -2813,7 +2813,7 @@ do
         if not words then
             if not warned then
                 warned = true
-                log("ammo: no catalog from outfit-bag-ammo.asi 1.1")
+                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2")
             end
             return
         end

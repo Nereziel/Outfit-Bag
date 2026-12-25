@@ -13,6 +13,8 @@ int main() {
         {0x40F0,0xA000},{0x50F0,0xB000},{0x60F0,0xC000},
         {0xA018,42},{0xB018,43},{0xC018,44}
     };
+    constexpr uint32_t smg=0x6C7D23B8;
+    memory[0xC018]=smg;
     int reads = 0;
     auto read = [&](uintptr_t at, auto& result) {
         ++reads;
@@ -28,13 +30,52 @@ int main() {
     const int initial = reads;
     for (int i=0; i<10000; ++i) assert(prepare(read));
     assert(reads == initial && initial > 0);
+    // Sorted CItemInfoManager rows. Both the item's own hash and its
+    // ammo class must match. Another container precedes the ammo slot.
+    memory[0xABB75A0]=0x10000;
+    memory[0x10058]=0x20000;
+    memory[0x10060]=3;
+    for (unsigned i=0;i<3;++i) {
+        auto row=0x20000+i*0x68;
+        auto list=0x30000+i*0x100;
+        memory[row]=memory[row+0x10]=i==2 ? smg : 42+i;
+        memory[row+0x18]=0x125B4637;
+        memory[row+0x48]=list;
+        memory[row+0x50]=2;
+        memory[list]=50;
+        memory[list+8]=0xABCD;
+        memory[list+16]=i==2 ? 300 : 100;
+        memory[list+24]=0xB0117842;
+    }
+    auto swap=[&](uintptr_t address,uint64_t old,uint64_t value) {
+        if (memory.at(address)!=old) return false;
+        memory[address]=value;
+        return true;
+    };
+    auto report=[](auto...){};
+    containers(true,read,swap,report);
+    containers(true,read,swap,report);
+    assert(memory.at(0x30010)==200 && memory.at(0x30110)==100);
+    assert(memory.at(0x30210)==600 && memory.at(0x30200)==50);
     enabled.store(true);
     assert(capacity(100,42,42,7)==200);
     assert(capacity(100,43,42,7)==100);
-    assert(capacity(100,44,42,7)==200);
+    assert(capacity(300,smg,42,7)==600);
+    assert(capacity(600,smg,42,7)==600);
     assert(capacity(0,42,42,7)==0);
     enabled.store(false);
+    containers(false,read,swap,report);
+    assert(memory.at(0x30010)==100 && memory.at(0x30210)==300);
     assert(capacity(100,42,42,7)==100);
+    memory[0x20018]=0;
+    memory[0x30218]=0xABCD;
+    containers(true,read,swap,report);
+    assert(memory.at(0x30010)==100 && memory.at(0x30210)==300);
+    memory[0x30218]=0xB0117842;
+    containers(true,read,swap,report);
+    memory[0x30210]=550;
+    containers(false,read,swap,report);
+    assert(memory.at(0x30210)==550);
     Index collisions;
     collisions.add(42);
     uint32_t other=43;
