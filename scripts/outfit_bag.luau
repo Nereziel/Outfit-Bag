@@ -1,7 +1,7 @@
 -- Outfit Bag: carry up to three outfits in a designer bag from your trunk and change into them anywhere.
 -- Made for VISE 0.9.1 / 0.9.5, GTA VI 1.0.2.1. Story mode.
 --
---   G             : at an open trunk: take the outfit bag out, or put it back
+--   B             : at an open trunk: take the outfit bag out, or put it back
 --   F2            : open the bag (keys: storage "key" and "trunk_key" in scripts\.data\outfit_bag.json)
 --   Up / Down     : choose a place in the bag, its style, colour, way to wear it, keychains
 --   Enter         : empty place = pack what you're wearing (indoors), full place = put it on
@@ -63,44 +63,6 @@ end
 local function key(k)
     return vise.input.just_pressed(k) == true
 end
-local function vk_of(k)
-    if type(k) == "number" then
-        return k
-    end
-    if type(k) ~= "string" or #k == 0 then
-        return nil
-    end
-    local u = string.upper(k)
-    if #u == 1 then
-        local b = string.byte(u)
-        if (b >= 65 and b <= 90) or (b >= 48 and b <= 57) then
-            return b
-        end
-    end
-    local f = u:match("^F(%d+)$")
-    if f then
-        local n = tonumber(f)
-        if n and n >= 1 and n <= 24 then
-            return 0x6F + n
-        end
-    end
-    return nil
-end
-local function key_down(k)
-    local fn = vise.input and vise.input.is_key_down
-    if type(fn) ~= "function" then
-        return false
-    end
-    local vk = vk_of(k)
-    if vk then
-        local ok, down = pcall(fn, vk)
-        if ok and down == true then
-            return true
-        end
-    end
-    local ok, down = pcall(fn, k)
-    return ok and down == true
-end
 
 local OPEN_KEY = load_value("key")
 if type(OPEN_KEY) ~= "string" or #OPEN_KEY == 0 then
@@ -108,7 +70,7 @@ if type(OPEN_KEY) ~= "string" or #OPEN_KEY == 0 then
 end
 local TRUNK_KEY = load_value("trunk_key")
 if type(TRUNK_KEY) ~= "string" or #TRUNK_KEY == 0 then
-    TRUNK_KEY = "G"
+    TRUNK_KEY = "B"
 end
 
 local clock = 0.0
@@ -2458,15 +2420,11 @@ end
 
 -- VISE owns a standalone interaction attached to the detected vehicle.
 -- Never guess a stock group ID or replace the game's Storage action.
-local TRUNK_HOLD = 0.6
 do
     local ok, prompt = pcall(require, "prompt_helpers")
     local id, vehicle, offset, owner, label
     local retry, cooldown = 0, 0
-    local hold_start, hold_fired = nil, false
-    trunk.hold = 0.0
     function trunk.clear()
-        hold_start, hold_fired, trunk.hold = nil, false, 0.0
         if id then
             local removed, done = pcall(prompt.remove, id)
             if not removed or not done then return false end
@@ -2509,29 +2467,6 @@ do
         return prompt.pressed(id)
     end
 
-    local function shortcut_held()
-        if type(vise.input.is_key_down) ~= "function" then
-            return key(TRUNK_KEY)
-        end
-        if key_down(TRUNK_KEY) then
-            if hold_fired or clock < cooldown then
-                return false
-            end
-            if not hold_start then
-                hold_start = clock
-            end
-            local elapsed = clock - hold_start
-            trunk.hold = math.min(1.0, elapsed / TRUNK_HOLD)
-            if elapsed >= TRUNK_HOLD then
-                hold_fired, hold_start, trunk.hold = true, nil, 0.0
-                return true
-            end
-        else
-            hold_start, hold_fired, trunk.hold = nil, false, 0.0
-        end
-        return false
-    end
-
     function trunk.pressed()
         if not trunk.at or not who or bag.is_open or UI.busy() or change then
             trunk.clear()
@@ -2542,7 +2477,7 @@ do
             trunk.clear()
             retry = clock + 2
         end
-        local shortcut = shortcut_held()
+        local shortcut = key(TRUNK_KEY)
         if clock < cooldown or not (shortcut or (success and pressed)) then return false end
         cooldown = clock + 0.35
         return true
@@ -2554,20 +2489,13 @@ UI.hud(function()
     if trunk.native or not trunk.at or not who or UI.busy() or change then
         return
     end
-    local w, h = 400, 68
+    local w, h = 380, 62
     local x, y = Draw.width() - 48 - w, 930
-    local p = trunk.hold or 0.0
-    Draw.rect(x, y, w, h, { 5, 5, 9, 0.80 })
-    if p > 0 then
-        Draw.rect(x, y, w * p, h, { 255, 92, 158, 0.28 })
-    end
+    Draw.rect(x, y, w, h, { 5, 5, 9, 0.78 })
     Draw.rect(x, y, w, 3, PINK)
-    if p > 0 then
-        Draw.rect(x, y + h - 4, w * p, 4, PINK)
-    end
-    Draw.rect(x + 16, y + 16, 38, 36, { 240, 240, 240, 1 })
-    words(TRUNK_KEY, x + 35, y + 25, 18, { 10, 10, 14, 1 }, "heavy", "center")
-    words(has_bag() and "HOLD: PUT OUTFIT BAG BACK" or "HOLD: TAKE OUTFIT BAG", x + 70, y + 25, 17, WHITE, "heavy")
+    Draw.rect(x + 16, y + 14, 38, 36, { 240, 240, 240, 1 })
+    words(TRUNK_KEY, x + 35, y + 23, 18, { 10, 10, 14, 1 }, "heavy", "center")
+    words(has_bag() and "PUT OUTFIT BAG BACK" or "TAKE OUTFIT BAG", x + 72, y + 23, 18, WHITE, "heavy")
 end)
 
 -- The card that slides in when you take the bag out or put it back: which bag it is, what's in it, and the key that opens
@@ -2928,6 +2856,12 @@ do
         local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
         local saved = vise.storage.get(k)
         if on and (not saved or saved == 0) then return end
+        -- When storing the bag without a pending journal entry, skip pools
+        -- already at or below the stock cap before touching the weapon pool.
+        if not on and type(saved) ~= "table" then
+            local q = quantity(kind)
+            if type(q) == "number" and q <= cap then return end
+        end
         local inventory = inventoryId()
         if inventory == -1 then inventory = nil end
         local direct

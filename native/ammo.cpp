@@ -490,7 +490,6 @@ void stash(void*, vise_str_view_t, vise_str_view_t json) {
     auto message=vise::view(json);
     if (message=="\"begin\"" || message=="\"end\"") {
         batching=message=="\"begin\"";
-        candidates.valid=false;
         return;
     }
     if (message.size()!=34 || message.front()!='"' || message.back()!='"') return;
@@ -529,8 +528,10 @@ void stash(void*, vise_str_view_t, vise_str_view_t json) {
 
 void receive(void*, vise_str_view_t, vise_str_view_t json) {
     batching=false;
-    candidates.valid=false;
     auto request = vise::view(json);
+    if (request == "\"stop\"") {
+        candidates.valid=false;
+    }
     if (request != "true") {
         enabled.store(false);
 #ifdef _WIN32
