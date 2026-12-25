@@ -2168,7 +2168,6 @@ local function words(text, x, y, cap, color, face, align)
     return Draw.text(text, x, y, { size = Draw.cap_size(cap, face), face = face, color = color or WHITE, capline = true, align = align, tracking = 1.5 })
 end
 
-local ammo = { total = 0 }
 local ROWS = SLOTS + 6 -- the outfits, the bag's style, its colour, how it is worn, its three keychains
 local WEAR_ROW, CHARM_ROW = SLOTS + 3, SLOTS + 4
 local bag = { is_open = false, at = 1, opened = 0, sure = nil }
@@ -2404,9 +2403,6 @@ function bag:draw()
     else
         words("SPACE: REPLACE    LEFT / RIGHT: NAME    DELETE: TAKE OUT    BACKSPACE: CLOSE", 120, 822, 15, WHITE)
     end
-    if out then
-        words("AMMO IN BAG: " .. ammo.total .. " ROUNDS    AUTO TRANSFER", 120, 1018, 16, GOLD)
-    end
     words("3    HAIR: " .. (packed_hair and "SAVED" or "NOT SAVED"), 120, 858, 16, packed_hair and GOLD or { 120, 230, 150, 1 })
     words("4    BAG ON BIKES: " .. (on_bike.keep and "ON" or "OFF"), 120, 890, 16, on_bike.keep and { 120, 230, 150, 1 } or GREY)
     words("7    TRUNK: " .. (any_trunk and "ANY CAR" or "OPEN ONLY"), 120, 986, 16, any_trunk and { 120, 230, 150, 1 } or GREY)
@@ -2639,128 +2635,112 @@ local function in_play(dt)
     return playing_for >= SETTLED
 end
 
--- Ammo reserve. Keep the shop's real inventory limit. Leave room for real purchases.
-
+-- Ammo reserve. Keep the optional plugin isolated from the outfit controls.
+local ammo = {}
 do
-    local groups = { GROUP_PISTOL=true, GROUP_REVOLVER=true, GROUP_SMG=true,
-        GROUP_RIFLE=true, GROUP_HEAVY=true, GROUP_SNIPER=true, GROUP_SHOTGUN=true }
-    local owner, equipped, pools, pending, poll
-    local function reset()
-        owner, equipped, pools, pending, poll = nil, false, {}, {}, 0
-        ammo.total = 0
-    end
-    reset()
+    local listening, active, nextCheck, warned = false, nil, 0, false
+    local reply, known, pending = nil, {}, {}
 
-    local function quantity(p)
-        return call("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", me, p.kind)
+    local function configure(on)
+        reply = nil
+        vise.events.emit("outfit_bag.ammo", on)
+        return reply
     end
 
-    local function record(p, n)
-        if not store(p.key, n) then return false end
-        ammo.total = ammo.total + n - p.reserve
-        p.reserve = n
-        return true
+    function ammo.stop()
+        if listening and active then vise.events.emit("outfit_bag.ammo", "stop") end
+        active, nextCheck, known, pending = nil, 0, {}, {}
     end
 
-    -- Persist both endpoints before requesting a change. Never blindly retry
-    -- an unconfirmed transaction, including after a script reload.
-    local function settle(p)
-        local job = pending[p.key]
-        local n = quantity(p)
-        if not n or n < 0 then return end
-        if n ~= job.target and clock < job.expires then return end
-        local observed = math.clamp(n, math.min(job.start, job.target), math.max(job.start, job.target))
-        if not record(p, job.reserve + job.start - observed) then return end
-        pending[p.key] = nil
-        p.blocked = observed ~= job.target
-        if p.blocked then
-            log(string.format("%s requested %d -> %d, got %d", p.key, job.start, job.target, n))
-            tell("Ammo transfer incomplete. Check your rounds before buying.")
-        end
+    local function quantity(kind)
+        return call("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", me, kind)
     end
 
-    local function move(p, on)
-        if pending[p.key] or p.blocked then return end
-        local n = quantity(p)
-        if not n or n < 0 then return end
-        local target = math.min(p.cap, n + p.reserve)
-        if on then
-            -- Only submit stock-sized transactions. Keep half a pool available
-            -- for the next shop purchase. Never move more than one pool into
-            -- the bag or drain a weapon while the player is shooting.
-            local half = math.ceil(p.cap / 2)
-            if clock - trouble_at < TROUBLE then
-                if n > math.floor(p.cap / 3) then return end
-            elseif n > half then
-                target = n - math.min(n - half, math.max(0, p.cap - p.reserve))
-            elseif n < math.ceil(half / 2) then
-                target = math.min(half, n + p.reserve)
-            else
+    -- Journal before submitting an inventory transaction. A reload can finish
+    -- an interrupted transfer by comparing its endpoints with live inventory.
+    local function reconcile(kind, cap, on)
+        local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
+        local current = quantity(kind)
+        if not current or current < 0 then return end
+        local saved = vise.storage.get(k)
+        if type(saved) == "table" then
+            local job = pending[k]
+            if current ~= saved.target and job and clock < job.untilTime then return end
+            if current ~= saved.target and current ~= saved.start then
+                -- Only credit the part actually moved, never unrelated purchases or shots.
+                current = math.clamp(current, math.min(saved.start, saved.target), math.max(saved.start, saved.target))
+            end
+            local left = saved.reserve + saved.start - current
+            if not store(k, left) then return end
+            pending[k] = nil
+            if job then
+                if current ~= saved.target then log("incomplete ammo transfer " .. k) end
                 return
             end
+            saved = left
+            current = quantity(kind)
+            if not current or current < 0 then return end
         end
-        if target == n then return end
-        local job = {start=n, target=target, reserve=p.reserve}
-        if not store(p.key, job) then
-            p.blocked = true
-            tell("Could not save ammo. Transfer cancelled.")
+        local reserve = saved or 0
+        local target = on and math.min(cap, current + reserve) or math.min(cap, current)
+        if target == current or (on and target < current) then return end
+        if not store(k, {start=current, target=target, reserve=reserve}) then
+            log("cannot save ammo reserve " .. k)
             return
         end
-        job.expires = clock + 2
-        pending[p.key] = job
-        call("WEAPON::SET_PED_AMMO_BY_TYPE", "h,u32,i32,u32->", me, p.kind, target, 0xE5191663)
-        settle(p)
-    end
-
-    local function discover()
-        local catalog = vise.weapon.catalog()
-        if not catalog.available then return end
-        for _, gun in ipairs(catalog.weapons) do
-            local kind = gun.default_ammo
-            if groups[gun.group] and kind and kind > 0 and not pools[kind] then
-                local out = buffer.create(8)
-                if call("WEAPON::GET_MAX_AMMO_BY_TYPE", "h,buf,u32->b", me, out, kind) then
-                    local cap = buffer.readi32(out, 0)
-                    if cap > 0 and cap <= 100000 then
-                        local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
-                        local saved = vise.storage.get(k) or 0
-                        if type(saved) == "table" then
-                            pending[k] = saved
-                            saved.expires = clock + 2
-                            saved = saved.reserve
-                        end
-                        pools[kind] = {key=k, kind=kind, cap=cap, reserve=saved}
-                        ammo.total = ammo.total + saved
-                    end
-                end
-            end
-        end
+        pending[k] = {kind=kind, cap=cap, on=on, untilTime=clock+2}
+        call("WEAPON::SET_PED_AMMO_BY_TYPE", "h,u32,i32,u32->", me, kind, target, 0xE5191663)
     end
 
     function ammo.tick()
-        if not vise.weapon or not who or not me then reset() return end
-        if owner ~= who .. me then
-            reset()
-            -- Disable the previous release's optional limit plugin on hot reload.
-            if vise.events then vise.events.emit("outfit_bag.ammo", "") end
-            owner = who .. me
+        if not vise.events or not who or not me then return end
+        if not listening then
+            vise.events.on("outfit_bag.ammo.ready", function(words)
+                if type(words) == "string" and #words > 0 and #words % 8 == 0 then reply = words end
+            end)
+            listening = true
         end
-        if not next(pools) and clock >= poll then
-            poll = clock + 1
-            discover()
-        end
-        if not next(pools) then return end
-        for _, p in pairs(pools) do
-            if pending[p.key] then settle(p) end
-        end
-        if next(pending) then return end
         local on = has_bag()
-        local changed = on ~= equipped
-        if not changed and (not on or clock < poll) then return end
-        equipped, poll = on, clock + 0.4
-        for _, p in pairs(pools) do
-            if changed then p.blocked = false end
-            move(p, on)
+        local state = who .. me .. tostring(on)
+        if active and active:sub(1, #who + #me) == who .. me then
+            for _, job in pairs(pending) do reconcile(job.kind, job.cap, job.on) end
+            if next(pending) then return end
+        end
+        if active == state and clock < nextCheck then return end
+        if active and active ~= state then ammo.stop() end
+        if not active and clock < nextCheck then return end
+        nextCheck = clock + (on and 0.75 or 5)
+        local words = configure(on)
+        if not words then
+            if not warned then
+                warned = true
+                log("ammo: no catalog from outfit-bag-ammo.asi 1.1")
+            end
+            return
+        end
+        if not active then log("ammo: " .. who .. (on and " x2 " or " x1 ") .. words) end
+        active = state
+        -- A refresh only discovers new pools. Never write a shop purchase
+        -- back to an older count, or refill a pool just because it changed.
+        for i = 1, #words, 8 do
+            local kind = tonumber(words:sub(i, i+7), 16)
+            if kind and known[kind] and on then
+                local n = quantity(kind)
+                if n and n > known[kind] then
+                    log(string.format("ammo: %08X increased %d -> %d", kind, known[kind], n))
+                end
+                known[kind] = n or known[kind]
+            elseif kind and not known[kind] then
+                local out = buffer.create(8)
+                if call("WEAPON::GET_MAX_AMMO_BY_TYPE", "h,buf,u32->b", me, out, kind) then
+                    local limit = buffer.readi32(out, 0)
+                    if limit > 0 and limit <= 200000 then
+                        log(string.format("ammo: %08X count=%s max=%d", kind, tostring(quantity(kind)), limit))
+                        reconcile(kind, limit, on)
+                        known[kind] = quantity(kind) or 0
+                    end
+                end
+            end
         end
     end
 
@@ -2776,6 +2756,9 @@ local function tick(dt)
         return
     end
     if not in_play(dt) and not change then
+        -- A shop camera can suspend normal gameplay. Keep the multiplier
+        -- through menus and fades, but clear it on an actual save load.
+        if call("DLC::GET_IS_LOADING_SCREEN_ACTIVE", "->b") == true then pcall(ammo.stop) end
         trunk.at = false
         closeup.stop(true)
         grip.let_go()
@@ -2849,6 +2832,7 @@ vise.on_tick(function(dt)
     UI.tick(dt)
 end)
 vise.on_unload(function(reason)
+    pcall(ammo.stop)
     if reason == "shutdown" then
         return
     end

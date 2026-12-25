@@ -1,22 +1,22 @@
 -- Run from repository root with Lua 5.3+. Exercise the shipped code in isolation.
 local file = assert(io.open("scripts/outfit_bag.luau"))
-local code = file:read("*a"):match("(%-%- Ammo reserve%..-)local function tick%(dt%)")
+local code = file:read("*a"):match("(local ammo = {}.-)local function tick%(dt%)")
 file:close()
 math.clamp = math.clamp or function(v,a,b) return math.min(b,math.max(a,v)) end
 buffer = {create=function() return {} end, readi32=function(b) return b[1] end}
 who, me, clock = "jason", "ped", 0
-local data, rounds, on, cap, writes = {}, 100, false, 100, 0
-local delayed, writable = false, true
-local gun = {group="GROUP_PISTOL",default_ammo=42}
+local data, rounds, on, cap, ack, writes = {}, 170, false, 100, nil, 0
+local available, delayed, writable = true, false, true
 vise = {
-    weapon={catalog=function() return {available=true,weapons={gun,gun,{group="GROUP_THROWN",default_ammo=2}}} end},
-    events={emit=function(_,s) assert(s=="") end},
+    events={on=function(_,fn) ack=fn end,emit=function(_,s)
+        assert(s=="stop" or type(s)=="boolean")
+        cap=s==true and 200 or 100
+        if available and s~="stop" then ack("0000002A") end
+    end},
     storage={get=function(k) return data[k] end}
 }
 function store(k,v) if not writable then return false end data[k]=v return true end
 function log() end
-function tell() end
-TROUBLE, trouble_at = 8, -100
 function has_bag() return on end
 function call(name,_,ped,a,b)
     if name=="WEAPON::GET_MAX_AMMO_BY_TYPE" then assert(b==42) a[1]=cap return true end
@@ -26,73 +26,64 @@ function call(name,_,ped,a,b)
     writes=writes+1
     if not delayed then rounds=b end
 end
-local function reload() return assert(load("local ammo = {total=0} "..code.." return ammo"))() end
-local ammo=reload()
+local ammo=assert(load(code.." return ammo"))()
 local function tick(wear)
     on=wear
     clock=clock+0.1
     ammo.tick()
     ammo.tick()
 end
+tick(false)
+assert(rounds==100 and writes==1)
+rounds=60
+tick(true)
+assert(rounds==130 and cap==200)
+rounds=115
+tick(false)
+assert(rounds==100)
+who,rounds="lucia",20
+tick(true)
+assert(rounds==20)
+who,rounds="jason",100
+tick(true)
+assert(rounds==115)
+delayed=true
+tick(false)
+tick(true)
+assert(rounds==115 and cap==100)
+rounds,delayed=100,false
+tick(true)
+assert(rounds==115)
+tick(false)
+ammo.stop()
+available=false
+tick(true)
+assert(rounds==100)
+clock,available=clock+3,true
+tick(true)
+assert(rounds==115)
+writable=false
+tick(false)
+assert(rounds==115)
+writable=true
+rounds=80
+tick(true)
+local before=writes
 local function buy(n)
-    assert(rounds+n<=100 and cap==100, "shop cannot credit above stock")
+    assert(rounds+n<=cap)
     rounds=rounds+n
     clock=clock+1
     tick(true)
 end
-tick(false)
-assert(rounds==100 and writes==0)
-tick(true)
-assert(rounds==50 and ammo.total==50 and writes==1)
-buy(50)
 buy(20)
-assert(rounds+ammo.total==170)
+buy(60)
+buy(40)
+assert(rounds==200 and cap==200 and writes==before)
 tick(false)
-assert(rounds==100 and ammo.total==70)
-rounds=60
-tick(false)
-assert(rounds==60 and ammo.total==70)
+assert(rounds==100 and cap==100)
+rounds=75
 tick(true)
-assert(rounds+ammo.total==130)
-buy(50)
-buy(20)
-assert(rounds==100 and ammo.total==100)
-rounds=20
-trouble_at=clock
-clock=clock+1
-tick(true)
-assert(rounds==100 and ammo.total==20)
-tick(false)
-who,rounds="lucia",20
-tick(true)
-assert(rounds==20 and ammo.total==0)
-who,rounds="jason",100
-trouble_at=-100
-tick(true)
-assert(rounds+ammo.total==120)
+assert(rounds==175 and cap==200)
 for i=1,100 do tick(false) tick(true) end
-assert(rounds+ammo.total==120)
-tick(false)
-delayed=true
-tick(true)
-assert(rounds==100 and ammo.total==20)
-rounds,delayed=50,false
-ammo=reload()
-tick(true)
-assert(ammo.total==70 and rounds==50)
-tick(false)
-assert(rounds==100 and ammo.total==20)
-writable=false
-tick(true)
-assert(rounds==100 and ammo.total==20)
-writable=true
-tick(false)
-delayed=true
-local before=writes
-tick(true)
-clock=clock+3
-tick(true)
-clock=clock+3
-tick(true)
-assert(writes==before+1 and rounds==100 and ammo.total==20)
-print("automatic reserve tests passed")
+assert(rounds==175)
+print("reserve tests passed")
