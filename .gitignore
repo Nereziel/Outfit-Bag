@@ -1,0 +1,7 @@
+# Local build artifacts
+plugins/
+sdk/
+*.obj
+*.lib
+*.exp
+*.exe

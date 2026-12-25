@@ -1,7 +1,7 @@
 -- Outfit Bag: carry up to three outfits in a designer bag from your trunk and change into them anywhere.
 -- Made for VISE 0.9.1 / 0.9.5, GTA VI 1.0.2.1. Story mode.
 --
---   B             : at an open trunk: take the outfit bag out, or put it back
+--   B             : at an owned car's open trunk: take the outfit bag out, or put it back
 --   F2            : open the bag (keys: storage "key" and "trunk_key" in scripts\.data\outfit_bag.json)
 --   Up / Down     : choose a place in the bag, its style, colour, way to wear it, keychains
 --   Enter         : empty place = pack what you're wearing (indoors), full place = put it on
@@ -10,6 +10,7 @@
 --   Delete        : take an outfit out (press twice)
 --   3             : hair: keep the hair you have now (normal), or bring back the hair you packed the outfit with
 --   4             : keep the bag on while you ride a bike: off (normal) or on
+--   9             : in gameplay, read equipped ammo and limits (VISE log: ammo-check)
 --   5             : route to the nearest clothing store that sells the bags
 --   Q / E, 8      : while you choose a bag you wear: turn the camera round it, change how close it is
 --
@@ -1521,6 +1522,62 @@ end
 local other_end = { car = nil, at = -1e9, seen = -1e9 } -- how long you have stood at the end that shouldn't have it
 local trunk_end = {} -- [model] = "back" / "front"
 local shut_at = { car = nil, side = nil, at = -1e9 } -- the last time you stood at a shut one
+-- The native getter reads the same vehicle-extension inventory ID and GUID as
+-- INVENTORY::_SET_ITEM_FOR_ENTITY writes (VISE 1.0.2.1 ECS notes, +0x1030..+0x1040).
+-- Neither the last driven vehicle nor a mission entity proves ownership.
+function trunk.owned(car)
+    if not handle(car) or call("ENTITY::DOES_ENTITY_EXIST", "h->b", car) ~= true then
+        return false
+    end
+    local ok, owned = pcall(function()
+        local a, b = buffer.create(64), buffer.create(64)
+        vise.native.call("ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY", "h,buf,buf->", car, a, b)
+        -- The getter's pointer order is not documented. Identify the owner output
+        -- by its exact story inventory ID, never by the active character.
+        local function owner(out)
+            local id = buffer.readu32(out, 0)
+            if (id == 0xC0000002 or id == 0xC0000003)
+                and buffer.readu32(out, 4) == 0 and buffer.readu32(out, 8) == 0
+                and buffer.readu32(out, 12) == 0 then return id end
+        end
+        local first, second = owner(a), owner(b)
+        if (first == nil) == (second == nil) then return false end
+        local id, guid = first or second, first and b or a
+        local function verify(swapped)
+            -- Script GUIDs and the extension's two packed qwords use different
+            -- word orders. Accept only a live, matching inventory record.
+            local key, record = buffer.create(64), buffer.create(256)
+            for i = 0, 3 do
+                local word = swapped and (i % 2 == 0 and i + 1 or i - 1) or i
+                buffer.writeu32(key, i * 4, buffer.readu32(guid, word * 4))
+            end
+            if buffer.readu32(key, 0) ~= 0x80000000 then return false end
+            if buffer.readu32(key, 8) == 0 and buffer.readu32(key, 12) == 0 then return false end
+            if vise.native.call("INVENTORY::INVENTORY_GET_INVENTORY_ITEM",
+                "i32,buf,buf,b->b", id - 4294967296, key, record, false) ~= true then return false end
+            for i = 0, 3 do
+                if buffer.readu32(key, i * 4) ~= buffer.readu32(record, i * 4) then return false end
+            end
+            return buffer.readu32(record, 16) ~= 0
+        end
+        return verify(false) or verify(true)
+    end)
+    if not ok and not trunk.said.ownership then
+        trunk.said.ownership = true
+        log("trunk: ownership check unavailable; refusing unverified vehicles: " .. tostring(owned))
+    end
+    return ok and owned == true
+end
+function trunk.select(car, place, rim)
+    if not trunk.owned(car) then
+        if trunk.car == car then
+            trunk.at, trunk.car, trunk.seen = false, nil, -1e9
+        end
+        return false
+    end
+    trunk.car, trunk.offset = car, place == "back" and -rim or rim
+    return true
+end
 local function at_trunk(car)
     if not handle(car) or call("ENTITY::DOES_ENTITY_EXIST", "h->b", car) ~= true then
         return false
@@ -1557,9 +1614,9 @@ local function at_trunk(car)
         log("trunk: " .. text .. (type(open) == "number" and string.format(" (%.2f)", open) or ""))
     end
     if any_trunk then
-        return true
+        return trunk.select(car, place, rim)
     elseif type(open) ~= "number" then
-        return place == "back" -- no answer: standing behind it is enough
+        return place == "back" and trunk.select(car, place, rim) -- no answer: standing behind it is enough
     end
     local model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", car)
     if open <= 0.15 then
@@ -1567,14 +1624,14 @@ local function at_trunk(car)
         return false
     end
     if model == nil then
-        return true
+        return trunk.select(car, place, rim)
     end
     if shut_at.car == car and shut_at.side == place and clock - shut_at.at < 1.0 and trunk_end[model] ~= place then
         trunk_end[model] = place
         log("trunk: this car has it at the " .. place)
     end
     if trunk_end[model] == nil or trunk_end[model] == place then
-        return true
+        return trunk.select(car, place, rim)
     end
     -- What was learned may be wrong (the lid moved while you walked past, say). Wait there with it open, and it is believed.
     if other_end.car ~= car or clock - other_end.seen > 0.6 then
@@ -1586,7 +1643,7 @@ local function at_trunk(car)
     end
     trunk_end[model] = nil
     log("trunk: not sure any more at which end this car has it")
-    return true
+    return trunk.select(car, place, rim)
 end
 -- The car next to you, for when you haven't driven since the game started. GET_CLOSEST_VEHICLE crashed inside the game
 -- while a save was loading, and the loading hung. So: only in play (tick sees to that), on foot, nearly still, twice a
@@ -1723,7 +1780,7 @@ function grip.at_car(x, y, z)
 end
 local function trunk_tick()
     if not who or not me or in_vehicle() then
-        trunk.at = false
+        trunk.at, trunk.car, trunk.seen = false, nil, -1e9
         return
     elseif clock < trunk.look then
         return
@@ -1745,8 +1802,11 @@ local function trunk_tick()
     end
     if yes then
         trunk.seen = clock
+    elseif trunk.car and not trunk.owned(trunk.car) then
+        trunk.seen = -1e9 -- no grace period when ownership was lost
     end
     trunk.at = clock - trunk.seen < 0.4
+    if not trunk.at then trunk.car = nil end
 end
 
 -- ---- Hair: yours stays as it is now, unless you switch that off (3) ----
@@ -2395,7 +2455,7 @@ function bag:draw()
         words(style.name, x, 655, 20, WHITE, "heavy")
         words(out and "ON YOU" or "IN YOUR TRUNK", x, 696, 16, out and { 120, 230, 150, 1 } or GOLD)
         if not out then
-            words(TRUNK_KEY .. (any_trunk and " AT ANY CAR TAKES IT OUT" or " AT AN OPEN TRUNK TAKES IT OUT"), x, 726, 13, GREY)
+            words(TRUNK_KEY .. (any_trunk and " AT AN OWNED CAR TAKES IT OUT" or " AT AN OWNED OPEN TRUNK TAKES IT OUT"), x, 726, 13, GREY)
         end
     end
     if self.at > SLOTS then
@@ -2405,24 +2465,98 @@ function bag:draw()
     end
     words("3    HAIR: " .. (packed_hair and "SAVED" or "NOT SAVED"), 120, 858, 16, packed_hair and GOLD or { 120, 230, 150, 1 })
     words("4    BAG ON BIKES: " .. (on_bike.keep and "ON" or "OFF"), 120, 890, 16, on_bike.keep and { 120, 230, 150, 1 } or GREY)
-    words("7    TRUNK: " .. (any_trunk and "ANY CAR" or "OPEN ONLY"), 120, 986, 16, any_trunk and { 120, 230, 150, 1 } or GREY)
+    words("7    TRUNK: " .. (any_trunk and "OWNED (EVEN SHUT)" or "OWNED (OPEN ONLY)"), 120, 986, 16, any_trunk and { 120, 230, 150, 1 } or GREY)
     words(not shops.open and "5    BAGS IN THE STORES: OFF" or shops.routed and "5    REMOVE ROUTE" or "5    STORE ROUTE", 120, 922, 16, shops.routed and GOLD or GREY)
     if shops.open then
         words("6    MARKERS: " .. (shops.marked and "ON" or "OFF"), 120, 954, 16, shops.marked and { 120, 230, 150, 1 } or GREY)
     end
 end
 
--- At an open trunk: the bag's own button, apart from the game's (F close, Tab loadout, Space storage)
+-- VISE owns a standalone interaction attached to the detected vehicle.
+-- Never guess a stock group ID or replace the game's Storage action.
+do
+    local ok, prompt = pcall(require, "prompt_helpers")
+    local id, vehicle, offset, owner, label
+    local retry, cooldown = 0, 0
+    function trunk.clear()
+        if id then
+            local removed, done = pcall(prompt.remove, id)
+            if not removed or not done then return false end
+        end
+        id, vehicle, offset, owner, label = nil, nil, nil, nil, nil
+        trunk.native = false
+        return true
+    end
+
+    local function interaction()
+        if not ok or not trunk.car then return false end
+        if id and (vehicle ~= trunk.car or not offset or math.abs(offset - trunk.offset) > 0.15 or owner ~= who or not prompt.exists(id)) then
+            if not trunk.clear() then return false end
+        end
+        local text = has_bag() and "STORE OUTFIT BAG" or "TAKE OUTFIT BAG"
+        if not id and clock >= retry then
+            retry = clock + 1
+            local why
+            id, why = prompt.on(trunk.car, text, 0.4, trunk.offset + 0.52, 0.01)
+            if id and not why then retry = 0 end
+            if not id or why then
+                trunk.clear()
+                if not trunk.said.prompt then
+                    log("trunk interaction unavailable: " .. tostring(why))
+                    trunk.said.prompt = true
+                end
+                return false
+            end
+            vehicle, offset, owner, label = trunk.car, trunk.offset, who, text
+            trunk.native = true
+        end
+        if not id then return false end
+        if label ~= text then
+            if not prompt.set_text(id, text) then
+                trunk.clear()
+                return false
+            end
+            label = text
+        end
+        return prompt.pressed(id)
+    end
+
+    function trunk.pressed()
+        if not trunk.at or not who or bag.is_open or UI.busy() or change then
+            trunk.clear()
+            return false
+        end
+        local success, pressed = pcall(interaction)
+        if not success then
+            trunk.clear()
+            retry = clock + 2
+        end
+        local shortcut = key(TRUNK_KEY)
+        if clock < cooldown or not (shortcut or (success and pressed)) then return false end
+        -- Prompts and the keyboard share this final, uncached check. A vehicle
+        -- can have been sold, despawned or unregistered since the last scan.
+        if not trunk.owned(trunk.car) then
+            trunk.at, trunk.car, trunk.seen = false, nil, -1e9
+            trunk.clear()
+            return false
+        end
+        cooldown = clock + 0.35
+        return true
+    end
+end
+
+-- Keep the keyboard hint only when the game cannot make a labelled prompt.
 UI.hud(function()
-    if not trunk.at or not who or UI.busy() or change then
+    if trunk.native or not trunk.at or not who or UI.busy() or change then
         return
     end
-    local x = Draw.width() / 2 - 190
-    Draw.rect(x, 850, 380, 62, { 5, 5, 9, 0.78 })
-    Draw.rect(x, 850, 380, 3, PINK)
-    Draw.rect(x + 16, 864, 38, 36, { 240, 240, 240, 1 })
-    words(TRUNK_KEY, x + 35, 873, 18, { 10, 10, 14, 1 }, "heavy", "center")
-    words(has_bag() and "PUT OUTFIT BAG BACK" or "TAKE OUTFIT BAG", x + 72, 873, 18, WHITE, "heavy")
+    local w, h = 380, 62
+    local x, y = Draw.width() - 48 - w, 930
+    Draw.rect(x, y, w, h, { 5, 5, 9, 0.78 })
+    Draw.rect(x, y, w, 3, PINK)
+    Draw.rect(x + 16, y + 14, 38, 36, { 240, 240, 240, 1 })
+    words(TRUNK_KEY, x + 35, y + 23, 18, { 10, 10, 14, 1 }, "heavy", "center")
+    words(has_bag() and "PUT OUTFIT BAG BACK" or "TAKE OUTFIT BAG", x + 72, y + 23, 18, WHITE, "heavy")
 end)
 
 -- The card that slides in when you take the bag out or put it back: which bag it is, what's in it, and the key that opens
@@ -2635,13 +2769,343 @@ local function in_play(dt)
     return playing_for >= SETTLED
 end
 
+-- Ammo reserve. Keep the optional plugin isolated from the outfit controls.
+local ammo = {}
+do
+    local listening, active, nextCheck, warned = false, nil, 0, false
+    local caps, inBatch, batchInventory
+    local reply, equipped, pending = nil, nil, {}
+    local queue, queueIndex = nil, 1
+
+    local function finishBatch()
+        if not inBatch then return end
+        inBatch, batchInventory = false, nil
+        vise.events.emit("outfit_bag.stash", "end")
+    end
+
+    local function configure(on)
+        reply, caps = nil, nil
+        vise.events.emit("outfit_bag.ammo", on)
+        return reply
+    end
+
+    function ammo.stop()
+        finishBatch()
+        queue, queueIndex = nil, 1
+        if listening and active then vise.events.emit("outfit_bag.ammo", "stop") end
+        active, nextCheck, equipped, pending = nil, 0, nil, {}
+    end
+
+    function ammo.loading()
+        if active and call("DLC::GET_IS_LOADING_SCREEN_ACTIVE", "->b") == true then ammo.stop() end
+    end
+
+    local function quantity(kind)
+        return call("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", me, kind)
+    end
+
+    local function limit(name, hash)
+        local out = buffer.create(4)
+        local ok, err = call("WEAPON::"..name, "h,buf,u32->b", me, out, hash)
+        local n = buffer.readi32(out, 0)
+        if ok and n > 0 and n <= 200000 then return n end
+        return nil, err or ("result=" .. tostring(ok) .. " out=" .. tostring(n))
+    end
+
+    -- Match VISE Menu's fallback when the ammo-type native returns false.
+    -- Build the mapping lazily and only on a bag/character transition.
+    local function weaponLimits()
+        local result = {}
+        local function add(kind, weapon)
+            if not kind or kind == 0 or result[kind] then return end
+            result[kind] = limit("GET_MAX_AMMO", weapon)
+        end
+        local current, guid = buffer.create(4), buffer.create(16)
+        if call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", me, current, 0, false) then
+            local weapon = buffer.readu32(current, 0)
+            local kind
+            if call("WEAPON::_GET_CURRENT_PED_WEAPON_GUID", "h,buf->b", me, guid) then
+                kind = call("WEAPON::_GET_CURRENT_AMMO_TYPE_FROM_GUID", "h,buf->u32", me, guid)
+            end
+            if not kind or kind == 0 then
+                kind = call("WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON", "h,u32->u32", me, weapon)
+            end
+            add(kind, weapon)
+        end
+        return result
+    end
+
+    -- Synchronous response from the plugin. Never poll the pool on idle ticks.
+    local recordReply
+    local function record(inv, kind, before, target)
+        recordReply = nil
+        vise.events.emit("outfit_bag.stash", string.format("%08X%08X%08X%08X",
+            inv % 4294967296, kind, before or 0, target or 0))
+        return recordReply
+    end
+
+    -- One read-only sample on demand. Match VISE Menu's equipped GUID first:
+    -- the weapon's default slot can point at a different ammo type.
+    local previous
+    function ammo.inspect()
+        if not who or not me then return end
+        local current, guid = buffer.create(4), buffer.create(16)
+        if not call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", me, current, 0, false) then
+            tell("Equip a firearm and press 9 again.")
+            return
+        end
+        local weapon = buffer.readu32(current, 0)
+        local hasGuid = call("WEAPON::_GET_CURRENT_PED_WEAPON_GUID", "h,buf->b", me, guid)
+        local kind = hasGuid and call("WEAPON::_GET_CURRENT_AMMO_TYPE_FROM_GUID", "h,buf->u32", me, guid)
+        if not kind or kind == 0 then
+            kind = call("WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON", "h,u32->u32", me, weapon)
+        end
+        if not kind or kind == 0 then
+            kind = call("WEAPON::_GET_DEFAULT_AMMO_TYPE_FOR_WEAPON", "u32->u32", weapon)
+        end
+        if not kind or kind == 0 then
+            tell("No ammo type. Equip a firearm.")
+            return
+        end
+        local typeMax, typeError = limit("GET_MAX_AMMO_BY_TYPE", kind)
+        local weaponMax = limit("GET_MAX_AMMO", weapon)
+        local amount = quantity(kind)
+        local clip, reserve = "?", "?"
+        if hasGuid then
+            local loaded = buffer.create(4)
+            if call("WEAPON::GET_AMMO_IN_CLIP_BY_INVENTORY_UID", "h,buf,buf->b", me, loaded, guid) then
+                clip = buffer.readi32(loaded, 0)
+            end
+            reserve = call("WEAPON::_GET_AMMO_COUNT_FOR_PED_WEAPON_GUID", "h,buf->i32", me, guid) or "?"
+        end
+        local inv = call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", me)
+        local function items(includeDisabled)
+            if not inv or inv == -1 then return "?" end
+            return tostring(call("INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID",
+                "i32,u32,b->i32", inv, kind, includeDisabled) or "?")
+        end
+        local id = string.format("%s/%08X/%08X", who, weapon, kind)
+        local bagState = has_bag() and "ON" or "OFF"
+        local delta = ""
+        if amount and previous and previous.id == id and previous.bag == bagState and previous.amount then
+            delta = string.format(" (%+d)", amount - previous.amount)
+        end
+        previous = {id=id, bag=bagState, amount=amount}
+        local summary = string.format("Bag %s | ammo %s%s | max type/weapon %s/%s | clip %s | reserve %s",
+            bagState, tostring(amount or "?"), delta, tostring(typeMax or "?"), tostring(weaponMax or "?"), tostring(clip), tostring(reserve))
+        log("ammo-check " .. id .. " " .. summary .. " inventory=" .. items(false) ..
+            " incl_disabled=" .. items(true) .. " record=" .. tostring(inv and inv ~= -1 and record(inv, kind) or "?") .. " typeQuery=" .. tostring(typeError or "ok") .. " active=" .. tostring(active) ..
+            " multiplier=" .. (equipped and "2" or "1") .. " pending=" .. tostring(next(pending) ~= nil))
+        tell(summary)
+    end
+
+    local function inventoryId()
+        if inBatch then return batchInventory end
+        return call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", me)
+    end
+
+    local function inventoryCount(kind)
+        local id = inventoryId()
+        if not id or id == -1 then return nil end
+        local n = call("INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID", "i32,u32,b->i32", id, kind, false)
+        return n, id
+    end
+
+    -- Journal before submitting an inventory transaction. A reload can finish
+    -- an interrupted transfer by comparing its endpoints with live inventory.
+    local function reconcile(kind, cap, on)
+        local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
+        local saved = vise.storage.get(k)
+        if on and (not saved or saved == 0) then return end
+        -- When storing the bag without a pending journal entry, skip pools
+        -- already at or below the stock cap before touching the weapon pool.
+        if not on and type(saved) ~= "table" then
+            local q = quantity(kind)
+            if type(q) == "number" and q <= cap then return end
+        end
+        local inventory = inventoryId()
+        if inventory == -1 then inventory = nil end
+        local direct
+        if inventory and not pending[k] then direct = record(inventory, kind) end
+        local current = direct or (not on and inventoryCount(kind)) or quantity(kind)
+        if not current or current < 0 then return end
+        if type(saved) == "table" then
+            local job = pending[k]
+            if current ~= saved.target and job and clock < job.untilTime then return end
+            if current ~= saved.target and current ~= saved.start then
+                -- Only credit the part actually moved, never unrelated purchases or shots.
+                current = math.clamp(current, math.min(saved.start, saved.target), math.max(saved.start, saved.target))
+            end
+            -- A partial decrease may be gunfire while a request was refused.
+            -- Credit only the exact requested withdrawal, never spent rounds.
+            local left = saved.reserve + saved.start - current
+            if saved.target < saved.start and current ~= saved.target then left = saved.reserve end
+            if not store(k, left) then return end
+            pending[k] = nil
+            if job then
+                log(string.format("ammo-transfer %s %d -> %d target=%d stored=%d", k, saved.start, current, saved.target, left))
+                if current ~= saved.target then log("incomplete ammo transfer " .. k) end
+                return
+            end
+            saved = left
+            current = direct or (not on and inventoryCount(kind)) or quantity(kind)
+            if not current or current < 0 then return end
+        end
+        local reserve = saved or 0
+        local target = on and math.min(cap, current + reserve) or math.min(cap, current)
+        if target == current or (on and target < current) then return end
+        if not store(k, {start=current, target=target, reserve=reserve}) then
+            log("cannot save ammo reserve " .. k)
+            return
+        end
+        pending[k] = {kind=kind, cap=cap, on=on, untilTime=clock+2}
+        if inventory and (direct or not on) then
+            local confirmed = record(inventory, kind, current, target)
+            if confirmed == target then
+                -- HUD and inventory copies can lag the actual weapon record.
+                local left = reserve + current - target
+                if store(k, left) then pending[k] = nil end
+                log(string.format("ammo-transfer %s direct %d -> %d stored=%d", k, current, target, left))
+            end
+        else
+            call("WEAPON::SET_PED_AMMO_BY_TYPE", "h,u32,i32,u32->", me, kind, target, 0xE5191663)
+        end
+    end
+
+    function ammo.tick()
+        if not vise.events or not who or not me then return end
+        if not listening then
+            vise.events.on("outfit_bag.record", function(n)
+                if type(n) == "number" and n >= 0 and n <= 100000 then recordReply = n end
+            end)
+            vise.events.on("outfit_bag.ammo.caps", function(values)
+                if type(values) == "string" then caps = values end
+            end)
+            vise.events.on("outfit_bag.ammo.ready", function(words)
+                if type(words) == "string" and #words > 0 and #words % 8 == 0 then reply = words end
+            end)
+            listening = true
+        end
+        local on = has_bag()
+        -- The ped handle can change during wardrobe and shop transitions.
+        -- The reserve belongs to the protagonist, not the current handle.
+        if active == who then
+            if queue and equipped == on then
+                local job = queue[queueIndex]
+                queueIndex = queueIndex + 1
+                if job then
+                    local cap = job.cap
+                    if not cap or cap == 0 then cap = limit("GET_MAX_AMMO_BY_TYPE", job.kind) end
+                    if not cap then
+                        local fallback = weaponLimits()
+                        cap = fallback[job.kind]
+                        if not cap and vise.weapon then
+                            local catalog = vise.weapon.catalog()
+                            if catalog.available then
+                                for _, gun in ipairs(catalog.weapons) do
+                                    if gun.default_ammo == job.kind then
+                                        cap = limit("GET_MAX_AMMO", gun.hash)
+                                        if cap then break end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if cap then reconcile(job.kind, cap, on) end
+                end
+                if queueIndex > #queue then
+                    queue, queueIndex = nil, 1
+                    finishBatch()
+                end
+                return
+            end
+            -- Confirm the previous transfer before changing the cap, even on a rapid toggle.
+            if next(pending) then
+                for _, job in pairs(pending) do
+                    if not job.retry or clock >= job.retry then
+                        job.retry = clock + (clock >= job.untilTime and 1 or 0.05)
+                        reconcile(job.kind, job.cap, job.on)
+                    end
+                end
+                if next(pending) then return end
+            end
+            if equipped == on then return end
+        end
+        finishBatch()
+        queue, queueIndex = nil, 1
+        local same_who = active == who
+        if active and not same_who then ammo.stop() end
+        if not same_who and clock < nextCheck then return end
+        if not same_who then
+            nextCheck = clock + 3 -- back off when the plugin or catalog is unavailable
+        end
+        local words = configure(on)
+        if not words then
+            if same_who then
+                active, equipped = nil, nil
+                nextCheck = clock + 3
+            end
+            if not warned then
+                warned = true
+                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2.3")
+            end
+            return
+        end
+        active, equipped = who, on
+        log("ammo: " .. who .. (on and " x2 " or " x1 ") .. words)
+        -- 1.2.3 supplies capacities alongside the hashes. Older plugins
+        -- still use the per-weapon lookup, including the W-10 fallback.
+        local hasCaps = caps and #caps * 2 == #words
+        local nextQueue = {}
+        for i = 1, #words, 8 do
+            local kind = tonumber(words:sub(i, i+7), 16)
+            if kind then
+                local skip = false
+                if on then
+                    local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
+                    local saved = vise.storage.get(k)
+                    if not saved or saved == 0 then skip = true end
+                end
+                if not skip then
+                    local at = (i-1)/2 + 1
+                    local cap = hasCaps and tonumber(caps:sub(at, at+3), 16) or nil
+                    table.insert(nextQueue, { kind = kind, cap = cap })
+                end
+            end
+        end
+        if #nextQueue > 0 then
+            queue, queueIndex = nextQueue, 1
+            if hasCaps then
+                batchInventory = inventoryId()
+                inBatch = true
+                vise.events.emit("outfit_bag.stash", "begin")
+            end
+        end
+    end
+
+    local retryAfter = 0
+    function ammo.update()
+        if clock < retryAfter then return end
+        local ok, err = pcall(ammo.tick)
+        if not ok then
+            pcall(finishBatch)
+            retryAfter = clock + 5
+            log("ammo: " .. tostring(err))
+        end
+    end
+end
+
 local function tick(dt)
     clock = clock + dt
     if not vise.native.available() then
         return
     end
     if not in_play(dt) and not change then
-        trunk.at = false
+        -- A shop camera can suspend normal gameplay. Keep the multiplier
+        -- through menus and fades, but clear it on an actual save load.
+        pcall(ammo.loading)
+        trunk.at, trunk.car, trunk.seen = false, nil, -1e9
+        trunk.clear()
         closeup.stop(true)
         grip.let_go()
         return
@@ -2664,6 +3128,11 @@ local function tick(dt)
             last_hp = hp
         end
     end
+    ammo.update()
+    if who and not change and not UI.busy() and key("9") then
+        local ok, err = pcall(ammo.inspect)
+        if not ok then log("ammo-check error: " .. tostring(err)) end
+    end
     trunk_tick()
     shops.tick()
     change_tick()
@@ -2678,7 +3147,7 @@ local function tick(dt)
             end
         end
     end
-    if trunk.at and who and key(TRUNK_KEY) and not bag.is_open and not UI.busy() and not change then
+    if trunk.pressed() then
         local m = mine[who]
         m.on = not m.on
         keep_bag(who)
@@ -2712,6 +3181,8 @@ vise.on_tick(function(dt)
     UI.tick(dt)
 end)
 vise.on_unload(function(reason)
+    pcall(ammo.stop)
+    trunk.clear()
     if reason == "shutdown" then
         return
     end
