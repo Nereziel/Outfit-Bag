@@ -13,7 +13,9 @@ int main() {
         {0x40F0,0xA000},{0x50F0,0xB000},{0x60F0,0xC000},
         {0xA018,42},{0xB018,43},{0xC018,44}
     };
+    int reads = 0;
     auto read = [&](uintptr_t at, auto& result) {
+        ++reads;
         if (!memory.contains(at)) return false;
         result = memory.at(at);
         return true;
@@ -22,17 +24,22 @@ int main() {
         assert(c == 42 && d == 7);
         return a;
     };
-    auto catalog = collect(0,read);
-    assert(catalog.size==2);
-    publish(catalog);
+    assert(prepare(read) && cached.size == 2);
+    const int initial = reads;
+    for (int i=0; i<10000; ++i) assert(prepare(read));
+    assert(reads == initial && initial > 0);
+    enabled.store(true);
     assert(capacity(100,42,42,7)==200);
     assert(capacity(100,43,42,7)==100);
     assert(capacity(100,44,42,7)==200);
     assert(capacity(0,42,42,7)==0);
-    memory[0xA018]=45;
-    publish(collect(0,read));
+    enabled.store(false);
     assert(capacity(100,42,42,7)==100);
-    assert(capacity(100,45,42,7)==200);
-    publish({});
-    assert(capacity(100,45,42,7)==100);
+    Index collisions;
+    collisions.add(42);
+    uint32_t other=43;
+    while (Index::bucket(other)!=Index::bucket(42)) ++other;
+    collisions.add(other);
+    assert(collisions.contains(42) && collisions.contains(other));
+    assert(!collisions.contains(0));
 }

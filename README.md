@@ -87,7 +87,7 @@ Give each outfit its own hair: one cut for the club, another for the robbery. Pa
 
 Use the **Outfit-Bag-ammo** Windows artifact from GitHub Actions with VISE 0.9.10 and Story Mode 1.0.2.1. Both installers copy the included `plugins/outfit-bag-ammo.asi`. A source checkout alone runs the original outfit features without the bonus. To build manually with the x64 Visual Studio developer prompt, put the VISE checkout in `sdk` and run the compiler commands in `.github/workflows/ammo.yml`.
 
-Replace both the script and the plugin with this build (plugin 1.1.0), then restart the game. The multiplier stays active through shop camera changes. The plugin does not refill weapons or change money. Check the VISE log for `ammo:` lines with the multiplier, limits and observed increases.
+Replace both the script and the plugin with this build (plugin 1.1.1), then restart the game. The multiplier stays active through shop camera changes. The plugin does not refill weapons or change money. The plugin caches firearm types after the first successful lookup. Restart after changing weapon mods. The VISE log reports the multiplier on bag and character changes.
 
 Taking your bag from the trunk doubles the carry limit for default firearm ammunition. Putting it away stores only the excess. For example, with a stock cap of 100 and 170 rounds, you keep 100 and stash 70. Fire 40 without the bag and you get 130 when you take it again. Guns sharing ammunition share one reserve. Throwables and magazine sizes are unchanged.
 

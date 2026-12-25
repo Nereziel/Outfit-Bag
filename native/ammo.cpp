@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <string>
+#include <cstring>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -58,39 +59,70 @@ Catalog collect(uintptr_t game, Read read) {
 }
 
 uintptr_t gameBase{};
-std::array<std::atomic<uint32_t>, MaxKinds> types{};
-std::atomic<size_t> count{0};
+// The weapon definitions belong to the loaded game build. Publish once,
+// then only switch the multiplier. Hook readers never mutate the index.
+struct Index {
+    std::array<uint32_t, 256> slots{};
+    static size_t bucket(uint32_t hash) { return (hash * 2654435761u) >> 24; }
+    void add(uint32_t hash) {
+        size_t i = bucket(hash);
+        while (slots[i]) i = (i+1) & 255;
+        slots[i] = hash;
+    }
+    bool contains(uint32_t hash) const {
+        for (size_t i=bucket(hash); slots[i]; i=(i+1)&255)
+            if (slots[i] == hash) return true;
+        return false;
+    }
+};
+Index indexByHash;
+Catalog cached;
+std::atomic<bool> enabled{false};
 
-void publish(const Catalog& catalog) {
-    for (size_t i=0; i<catalog.size; ++i) types[i].store(catalog.kinds[i]);
-    count.store(catalog.size);
+template<class Read>
+bool prepare(Read read) {
+    if (cached.size) return true;
+    cached = collect(gameBase, read);
+    if (!cached.size) return false;
+    for (size_t i=0; i<cached.size; ++i) indexByHash.add(cached.kinds[i]);
+    return true;
 }
+
+#ifdef _WIN32
+// In-process reads only, on the VISE script thread. Guard stale game pointers
+// without making a Windows system call for every field in the weapon catalog.
+template<class T>
+bool readField(uintptr_t address, T& value) {
+    if (address < 0x10000 || address > 0x00007FFFFFFEFFFFULL) return false;
+    __try {
+        std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
+        return true;
+    } __except(GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
+               EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+#endif
+
 // Forward all four x64 register arguments. The second is the item hash.
 using Limit = int64_t(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 Limit* original = nullptr;
 
 int64_t capacity(uintptr_t owner, uintptr_t item, uintptr_t c, uintptr_t d) {
     auto base = original(owner, item, c, d);
-    if (base > 0 && base <= 100000) {
-        const auto n = count.load();
-        for (size_t i = 0; i < n; ++i)
-            if (types[i].load() == uint32_t(item)) return base * 2;
-    }
+    if (enabled.load(std::memory_order_acquire) && base > 0 && base <= 100000 &&
+        indexByHash.contains(uint32_t(item))) return base * 2;
     return base;
 }
 
 void receive(void*, vise_str_view_t, vise_str_view_t json) {
     auto request = vise::view(json);
-    if (request != "true") count.store(0);
+    if (request != "true") enabled.store(false);
     if (request != "true" && request != "false") return;
 #ifdef _WIN32
-    auto catalog = collect(gameBase, [](uintptr_t address, auto& value) {
-        SIZE_T bytes{};
-        return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
-                                 &value, sizeof(value), &bytes) && bytes == sizeof(value);
-    });
-    if (!catalog.size) return;
-    if (request == "true") publish(catalog);
+    if (!prepare([](uintptr_t at, auto& value) { return readField(at, value); })) return;
+    enabled.store(request == "true", std::memory_order_release);
+    const auto& catalog = cached;
     // Return the identical set to Luau for the per-character reserve.
     std::string payload = "\"";
     for (size_t i=0; i<catalog.size; ++i) {
@@ -111,7 +143,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     if (host.target_image(&image) != VISE_OK || vise::view(image.build) != "1.0.2.1")
         return VISE_ERR_NOT_SUPPORTED;
     gameBase = image.base_address;
-    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.1.0", "Nereziel"); st != VISE_OK) return st;
+    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.1.1", "Nereziel"); st != VISE_OK) return st;
     constexpr uint8_t expected[] = {0x56,0x57,0x48,0x81,0xec,0x98,0,0,0};
     if (auto st = host.register_hook(0x149E500, &capacity, &original, &hook, expected); st != VISE_OK)
         return st;

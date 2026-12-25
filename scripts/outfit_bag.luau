@@ -2639,7 +2639,7 @@ end
 local ammo = {}
 do
     local listening, active, nextCheck, warned = false, nil, 0, false
-    local reply, known, pending = nil, {}, {}
+    local reply, equipped, pending = nil, nil, {}
 
     local function configure(on)
         reply = nil
@@ -2649,7 +2649,11 @@ do
 
     function ammo.stop()
         if listening and active then vise.events.emit("outfit_bag.ammo", "stop") end
-        active, nextCheck, known, pending = nil, 0, {}, {}
+        active, nextCheck, equipped, pending = nil, 0, nil, {}
+    end
+
+    function ammo.loading()
+        if active and call("DLC::GET_IS_LOADING_SCREEN_ACTIVE", "->b") == true then ammo.stop() end
     end
 
     local function quantity(kind)
@@ -2701,15 +2705,23 @@ do
             listening = true
         end
         local on = has_bag()
-        local state = who .. me .. tostring(on)
-        if active and active:sub(1, #who + #me) == who .. me then
-            for _, job in pairs(pending) do reconcile(job.kind, job.cap, job.on) end
-            if next(pending) then return end
+        -- The ped handle can change during wardrobe and shop transitions.
+        -- The reserve belongs to the protagonist, not the current handle.
+        if active == who then
+            if next(pending) then
+                for _, job in pairs(pending) do
+                    if not job.retry or clock >= job.retry then
+                        job.retry = clock + (clock >= job.untilTime and 1 or 0.05)
+                        reconcile(job.kind, job.cap, job.on)
+                    end
+                end
+                if next(pending) then return end
+            end
+            if equipped == on then return end
         end
-        if active == state and clock < nextCheck then return end
-        if active and active ~= state then ammo.stop() end
-        if not active and clock < nextCheck then return end
-        nextCheck = clock + (on and 0.75 or 5)
+        if active then ammo.stop() end
+        if clock < nextCheck then return end
+        nextCheck = clock + 3 -- back off when the plugin or catalog is unavailable
         local words = configure(on)
         if not words then
             if not warned then
@@ -2718,35 +2730,26 @@ do
             end
             return
         end
-        if not active then log("ammo: " .. who .. (on and " x2 " or " x1 ") .. words) end
-        active = state
-        -- A refresh only discovers new pools. Never write a shop purchase
-        -- back to an older count, or refill a pool just because it changed.
+        active, equipped = who, on
+        log("ammo: " .. who .. (on and " x2 " or " x1 ") .. words)
         for i = 1, #words, 8 do
             local kind = tonumber(words:sub(i, i+7), 16)
-            if kind and known[kind] and on then
-                local n = quantity(kind)
-                if n and n > known[kind] then
-                    log(string.format("ammo: %08X increased %d -> %d", kind, known[kind], n))
-                end
-                known[kind] = n or known[kind]
-            elseif kind and not known[kind] then
-                local out = buffer.create(8)
-                if call("WEAPON::GET_MAX_AMMO_BY_TYPE", "h,buf,u32->b", me, out, kind) then
-                    local limit = buffer.readi32(out, 0)
-                    if limit > 0 and limit <= 200000 then
-                        log(string.format("ammo: %08X count=%s max=%d", kind, tostring(quantity(kind)), limit))
-                        reconcile(kind, limit, on)
-                        known[kind] = quantity(kind) or 0
-                    end
-                end
+            local out = buffer.create(8)
+            if kind and call("WEAPON::GET_MAX_AMMO_BY_TYPE", "h,buf,u32->b", me, out, kind) then
+                local limit = buffer.readi32(out, 0)
+                if limit > 0 and limit <= 200000 then reconcile(kind, limit, on) end
             end
         end
     end
 
+    local retryAfter = 0
     function ammo.update()
+        if clock < retryAfter then return end
         local ok, err = pcall(ammo.tick)
-        if not ok then log("ammo: " .. tostring(err)) end
+        if not ok then
+            retryAfter = clock + 5
+            log("ammo: " .. tostring(err))
+        end
     end
 end
 
@@ -2758,7 +2761,7 @@ local function tick(dt)
     if not in_play(dt) and not change then
         -- A shop camera can suspend normal gameplay. Keep the multiplier
         -- through menus and fades, but clear it on an actual save load.
-        if call("DLC::GET_IS_LOADING_SCREEN_ACTIVE", "->b") == true then pcall(ammo.stop) end
+        pcall(ammo.loading)
         trunk.at = false
         closeup.stop(true)
         grip.let_go()

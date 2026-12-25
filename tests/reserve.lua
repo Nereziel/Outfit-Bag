@@ -6,9 +6,11 @@ math.clamp = math.clamp or function(v,a,b) return math.min(b,math.max(a,v)) end
 buffer = {create=function() return {} end, readi32=function(b) return b[1] end}
 who, me, clock = "jason", "ped", 0
 local data, rounds, on, cap, ack, writes = {}, 170, false, 100, nil, 0
+local events, calls = 0, 0
 local available, delayed, writable = true, false, true
 vise = {
     events={on=function(_,fn) ack=fn end,emit=function(_,s)
+        events=events+1
         assert(s=="stop" or type(s)=="boolean")
         cap=s==true and 200 or 100
         if available and s~="stop" then ack("0000002A") end
@@ -19,6 +21,7 @@ function store(k,v) if not writable then return false end data[k]=v return true 
 function log() end
 function has_bag() return on end
 function call(name,_,ped,a,b)
+    calls=calls+1
     if name=="WEAPON::GET_MAX_AMMO_BY_TYPE" then assert(b==42) a[1]=cap return true end
     assert(a==42)
     if name=="WEAPON::GET_PED_AMMO_BY_TYPE" then return rounds end
@@ -86,4 +89,13 @@ tick(true)
 assert(rounds==175 and cap==200)
 for i=1,100 do tick(false) tick(true) end
 assert(rounds==175)
-print("reserve tests passed")
+for _, wear in ipairs({true,false}) do
+    tick(wear)
+    local e,c = events,calls
+    for i=1,10000 do
+        me = "ped"..i
+        tick(wear)
+    end
+    assert(events==e and calls==c, "idle frames must not query ammo or refresh catalog")
+end
+print("reserve and idle tests passed")
