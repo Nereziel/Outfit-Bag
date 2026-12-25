@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.0 · Ammo and owned vehicles
+
+- Double the default firearm reserve limit while carrying the bag; excess rounds are stored per character and restored on retrieval.
+- Faster inventory lookups when taking or storing the bag.
+- Native trunk interaction and keyboard fallback now require a vehicle registered to either Jason or Lucia.
+- The closed-trunk option still requires ownership.
+- Includes the Windows ammo plugin (1.2.3) and automated reserve, trunk and native tests.
+
+The new ammo and ownership integrations are experimental. Live-game verification is still pending; use a backup save.
+
 ## 2.0.0 · The Big Bag Update
 
 - New: 28 original bags, 16 for Lucia and 12 for Jason. Six of the game's own backpacks can be worn too.

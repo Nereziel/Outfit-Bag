@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Outfit-Bag</h1>
 <p align="center"><strong>Pack three complete outfits, hair included, in a designer bag and change anywhere in Story Mode.</strong></p>
-<p align="center">2.0.0 · VISE 0.9.5 · by 1FalseMemory</p>
+<p align="center">2.1.0 · VISE 0.9.10 recommended · by 1FalseMemory</p>
 <p align="center">
   <a href="#installation">Installation</a> ·
   <a href="#features">Features</a> ·
@@ -23,6 +23,14 @@ https://github.com/user-attachments/assets/cbc0f1cd-adea-4f55-be28-e4ed7c30928a
 The job went loud and every witness saw the black jacket. Your car is round the corner. Pop the trunk, sling the bag over your shoulder, and the person who walks out of the alley is dressed for the club.
 
 **Outfit-Bag** gives Jason and Lucia their own outfit bag. It waits in the trunk of your car, sits on your back when you take it out, and holds three complete outfits for each of them. Pack a look once, then put it back on in a street, on a rooftop or in the middle of nowhere. No wardrobe, no drive home.
+
+## New in 2.1
+
+- Double firearm reserve capacity while carrying the bag; excess rounds are stored and restored when the bag is put away or taken out.
+- Take or store the bag using the native trunk interaction or B, only at vehicles registered to either Jason or Lucia.
+- Faster ammunition inventory checks during bag transitions.
+
+The new integrations are experimental; test on a backup save.
 
 ## New in 2.0: the Big Bag Update
 
@@ -48,7 +56,7 @@ https://github.com/user-attachments/assets/f93f570f-22c9-4816-9aa5-b77eeae1ae52
 | **The complete look** | An outfit is everything you have on: clothes, shoes, hats, glasses, jewelry and hair. |
 | **[Hair saved with it](#save-your-hair-with-the-outfit)** | Bring back the hair you packed, or keep the hair you have now. One key switches between them. |
 | **Change anywhere** | Outdoors too, with a short fade to black. |
-| **A bag you really carry** | You take it out of an open trunk, and it stays with you while you play. |
+| **A bag you really carry** | Take it from an owned vehicle's trunk; it stays with you while you play. |
 | **32 original designs** | 18 for Lucia and 14 for Jason, in 132 color versions. Six of the game's own backpacks can be worn too. |
 | **[Four ways to wear them](#ways-to-wear-a-bag)** | Back, front, one shoulder or in the hand, depending on the bag. |
 | **[Sold in stores](#buy-bags-in-the-stores)** | See a bag on your character before you pay. The four original bags are free. |
@@ -85,9 +93,9 @@ Give each outfit its own hair: one cut for the club, another for the robbery. Pa
 
 ## Extra ammunition in the bag (experimental)
 
-Use the **Outfit-Bag-ammo** Windows artifact from GitHub Actions with VISE 0.9.10 and Story Mode 1.0.2.1. Both installers copy the included `plugins/outfit-bag-ammo.asi`. A source checkout alone runs the original outfit features without the bonus. To build manually with the x64 Visual Studio developer prompt, put the VISE checkout in `sdk` and run the compiler commands in `.github/workflows/ammo.yml`.
+Use the packaged release with VISE 0.9.10 and Story Mode 1.0.2.1. Both installers copy the included `plugins/outfit-bag-ammo.asi`. A source checkout alone does not include the compiled plugin.
 
-Replace both the script and the plugin with this build (plugin 1.1.1), then restart the game. The multiplier stays active through shop camera changes. The plugin does not refill weapons or change money. The plugin caches firearm types after the first successful lookup. Restart after changing weapon mods. The VISE log reports the multiplier on bag and character changes.
+Update both the script and plugin (1.2.3) together, then restart the game. The plugin does not refill weapons or change money.
 
 Taking your bag from the trunk doubles the carry limit for default firearm ammunition. Putting it away stores only the excess. For example, with a stock cap of 100 and 170 rounds, you keep 100 and stash 70. Fire 40 without the bag and you get 130 when you take it again. Guns sharing ammunition share one reserve. Throwables and magazine sizes are unchanged.
 
@@ -97,7 +105,7 @@ Each character has a separate reserve in `scripts/.data/outfit_bag.json`. Like o
 
 [Download the latest release](../../releases/latest) · [Changelog](CHANGELOG.md)
 
-You need **VISE 0.9.5 for Windows x64**, already working in your runner, and game version **1.0.2.1**. VISE is not included.
+Use **VISE 0.9.10 for Windows x64** with game version **1.0.2.1** for the new features. VISE is not included. Earlier VISE versions supported the original outfit features; the new integrations have not been verified on them.
 
 1. Close the game. Right-click the ZIP and choose **Extract All**.
 2. Open the new folder and double-click `Install.cmd`.
@@ -114,7 +122,7 @@ The installer works offline and needs no admin rights. It never changes a game f
 
 ### Linux (PengVIn and others)
 
-**Experimental:** nobody has tried this in the game on Linux yet. It is for a **Windows runner (`.exe`) under Proton or Wine**, such as PengVIn started with `run.sh`, with VISE 0.9.5 for Windows already working in it.
+**Experimental:** nobody has tried this in the game on Linux yet. It is for a **Windows runner (`.exe`) under Proton or Wine**, such as PengVIn started with `run.sh`, with a compatible Windows VISE installation already working in it (0.9.10 recommended).
 
 1. Close the game and extract the whole ZIP.
 2. Open a terminal in the new folder and run:
@@ -133,7 +141,7 @@ Does it work for you, or not? Please open an issue with your runner, its version
 <details>
 <summary><strong>Manual installation (Windows)</strong></summary>
 
-1. Copy `mods` and `scripts` from the ZIP into your runner folder and merge them with the folders there.
+1. Copy `mods`, `scripts` and `plugins` from the packaged ZIP into your runner folder and merge them with the folders there.
 2. If your game is not beside the runner's `.exe`, open Command Prompt and create the link yourself. Replace both paths with your own:
 
 ```bat
@@ -148,7 +156,7 @@ The link belongs **next to** the runner folder, not inside it. For LarpMoreBette
 | Runner | Status |
 | --- | --- |
 | [Larp More Better](https://github.com/larp-more-better/larp-more-better) 0.8.1 with VISE 0.9.5 | Tested in Story Mode |
-| Other Windows runners with VISE 0.9.5 | Should work, not tested |
+| Windows runners with VISE 0.9.10 | Recommended for the new integrations; live testing pending |
 | Windows runners on Linux under Proton or Wine, such as PengVIn with `run.sh` | Experimental, not tested in the game |
 | Native Linux runners | Not supported yet |
 | Runners without `plugins/vise-textures.asi` | Not supported. The bags would have no colors |
@@ -279,7 +287,7 @@ The bag comes off when you get into a vehicle and returns when you get out. Pres
 
 | Where | Action | Key |
 | --- | --- | --- |
-| Open trunk | Take the bag out / put it back | B |
+| Owned vehicle's open trunk | Take the bag out / put it back | B |
 | Anywhere | Open the bag | F2 |
 | Panel | Choose an outfit, style or color | ↑ ↓ |
 | Panel | Pack into an empty place / put the outfit on | Enter |
@@ -318,6 +326,7 @@ If you report a problem, include your runner and version, and the lines in `vise
 Close the game and delete these from the runner folder:
 
 - `scripts\outfit_bag.luau` and the folder `scripts\outfit_bag`
+- `plugins\outfit-bag-ammo.asi`
 - `mods\textures\outfit_bag`
 - the files in `mods\stream\addon` that start with `obag_`
 - `scripts\.data\outfit_bag.json`, if you also want to delete your packed outfits and the bags you bought

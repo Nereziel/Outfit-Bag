@@ -1,13 +1,13 @@
 HOW TO INSTALL OUTFIT-BAG
 
-You need GTA VI with a launcher that has VISE 0.9.5 (LarpMoreBetter 0.8.1, for example).
+You need GTA VI with a launcher that has VISE 0.9.10 recommended, game version 1.0.2.1.
 
 1. Close the game.
 2. Right-click the ZIP and choose "Extract All".
 3. Open the new folder and double-click Install.cmd.
    If Windows shows a blue warning: More info, then Run anyway.
 4. It finds your launcher and your game. Press Enter to say yes.
-5. Start the game, open the trunk of a car, stand at it and press B.
+5. Start the game, open the trunk of a car registered to Jason or Lucia, stand at it and press B.
 
 ON LINUX (EXPERIMENTAL)
 
@@ -20,5 +20,5 @@ Please do not copy the files by hand: the bags end up in the wrong folder, or ar
 IF SOMETHING IS WRONG
 
 - The bag is black, or you get a plain backpack: close the game, run Install.cmd again.
-- No option at the trunk: the trunk must be open. Stand close to its middle.
+- No option at the trunk: the trunk must be open and the vehicle must be owned. Stand close to its middle.
 - Anything else: send the file install-log.txt from this folder when you ask for help.

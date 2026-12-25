@@ -44,4 +44,58 @@ jobs:
             mods/
             Install.*
             README.md
+            CHANGELOG.md
+            HOW TO INSTALL.txt
+            RELEASE_VERSION
             LICENSE
+
+  release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [reserve, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: outfit-bag-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat RELEASE_VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          name: Outfit-Bag-ammo
+          path: release-package
+      - name: Package release
+        if: steps.version.outputs.publish == 'true'
+        working-directory: release-package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          test -s plugins/outfit-bag-ammo.asi
+          test -s scripts/outfit_bag.luau
+          test -f Install.cmd
+          zip -q -r "$RUNNER_TEMP/Outfit-Bag-$VERSION.zip" .
+          unzip -tq "$RUNNER_TEMP/Outfit-Bag-$VERSION.zip"
+      - name: Publish release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v header="## $VERSION " 'index($0,header)==1 {inside=1; next} /^## / && inside {exit} inside {print}' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+          printf '\nDownload the packaged ZIP (not the source archive), extract it and run Install.cmd.\n' >> "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" "$RUNNER_TEMP/Outfit-Bag-$VERSION.zip" --target "$GITHUB_SHA" --title "Outfit-Bag $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest
