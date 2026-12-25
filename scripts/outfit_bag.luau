@@ -10,6 +10,7 @@
 --   Delete        : take an outfit out (press twice)
 --   3             : hair: keep the hair you have now (normal), or bring back the hair you packed the outfit with
 --   4             : keep the bag on while you ride a bike: off (normal) or on
+--   9             : in gameplay, read equipped ammo and limits (VISE log: ammo-check)
 --   5             : route to the nearest clothing store that sells the bags
 --   Q / E, 8      : while you choose a bag you wear: turn the camera round it, change how close it is
 --
@@ -2660,6 +2661,66 @@ do
         return call("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", me, kind)
     end
 
+    -- One read-only sample on demand. Match VISE Menu's equipped GUID first:
+    -- the weapon's default slot can point at a different ammo type.
+    local previous
+    function ammo.inspect()
+        if not who or not me then return end
+        local current, guid = buffer.create(4), buffer.create(16)
+        if not call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", me, current, 0, false) then
+            tell("Equip a firearm and press 9 again.")
+            return
+        end
+        local weapon = buffer.readu32(current, 0)
+        local hasGuid = call("WEAPON::_GET_CURRENT_PED_WEAPON_GUID", "h,buf->b", me, guid)
+        local kind = hasGuid and call("WEAPON::_GET_CURRENT_AMMO_TYPE_FROM_GUID", "h,buf->u32", me, guid)
+        if not kind or kind == 0 then
+            kind = call("WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON", "h,u32->u32", me, weapon)
+        end
+        if not kind or kind == 0 then
+            kind = call("WEAPON::_GET_DEFAULT_AMMO_TYPE_FOR_WEAPON", "u32->u32", weapon)
+        end
+        if not kind or kind == 0 then
+            tell("No ammo type. Equip a firearm.")
+            return
+        end
+        local function limit(name, hash)
+            local out = buffer.create(4)
+            if call("WEAPON::"..name, "h,buf,u32->b", me, out, hash) then return buffer.readi32(out, 0) end
+            return "?"
+        end
+        local typeMax = limit("GET_MAX_AMMO_BY_TYPE", kind)
+        local weaponMax = limit("GET_MAX_AMMO", weapon)
+        local amount = quantity(kind)
+        local clip, reserve = "?", "?"
+        if hasGuid then
+            local loaded = buffer.create(4)
+            if call("WEAPON::GET_AMMO_IN_CLIP_BY_INVENTORY_UID", "h,buf,buf->b", me, loaded, guid) then
+                clip = buffer.readi32(loaded, 0)
+            end
+            reserve = call("WEAPON::_GET_AMMO_COUNT_FOR_PED_WEAPON_GUID", "h,buf->i32", me, guid) or "?"
+        end
+        local inv = call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", me)
+        local function items(includeDisabled)
+            if not inv or inv == -1 then return "?" end
+            return tostring(call("INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID",
+                "i32,u32,b->i32", inv, kind, includeDisabled) or "?")
+        end
+        local id = string.format("%s/%08X/%08X", who, weapon, kind)
+        local bagState = has_bag() and "ON" or "OFF"
+        local delta = ""
+        if amount and previous and previous.id == id and previous.bag == bagState and previous.amount then
+            delta = string.format(" (%+d)", amount - previous.amount)
+        end
+        previous = {id=id, bag=bagState, amount=amount}
+        local summary = string.format("Bag %s | ammo %s%s | max type/weapon %s/%s | clip %s | reserve %s",
+            bagState, tostring(amount or "?"), delta, tostring(typeMax), tostring(weaponMax), tostring(clip), tostring(reserve))
+        log("ammo-check " .. id .. " " .. summary .. " inventory=" .. items(false) ..
+            " incl_disabled=" .. items(true) .. " active=" .. tostring(active) ..
+            " multiplier=" .. (equipped and "2" or "1") .. " pending=" .. tostring(next(pending) ~= nil))
+        tell(summary)
+    end
+
     -- Journal before submitting an inventory transaction. A reload can finish
     -- an interrupted transfer by comparing its endpoints with live inventory.
     local function reconcile(kind, cap, on)
@@ -2786,6 +2847,10 @@ local function tick(dt)
         end
     end
     ammo.update()
+    if who and not change and not UI.busy() and key("9") then
+        local ok, err = pcall(ammo.inspect)
+        if not ok then log("ammo-check error: " .. tostring(err)) end
+    end
     trunk_tick()
     shops.tick()
     change_tick()

@@ -99,3 +99,34 @@ for _, wear in ipairs({true,false}) do
     assert(events==e and calls==c, "idle frames must not query ammo or refresh catalog")
 end
 print("reserve and idle tests passed")
+
+-- The diagnostic compares the equipped type with the weapon limit without
+-- sending requests to the plugin or giving the player anything.
+local report = ""
+function tell(s) report=s end
+buffer.readu32=buffer.readi32
+function call(name,_,ped,a,b)
+    if name=="WEAPON::GET_CURRENT_PED_WEAPON" then a[1]=7 return true end
+    if name=="WEAPON::_GET_CURRENT_PED_WEAPON_GUID" then return true end
+    if name=="WEAPON::_GET_CURRENT_AMMO_TYPE_FROM_GUID" then return 42 end
+    if name=="WEAPON::GET_MAX_AMMO_BY_TYPE" then assert(b==42) a[1]=200 return true end
+    if name=="WEAPON::GET_MAX_AMMO" then assert(b==7) a[1]=100 return true end
+    if name=="WEAPON::GET_PED_AMMO_BY_TYPE" then return rounds end
+    if name=="WEAPON::GET_AMMO_IN_CLIP_BY_INVENTORY_UID" then a[1]=10 return true end
+    if name=="WEAPON::_GET_AMMO_COUNT_FOR_PED_WEAPON_GUID" then return 90 end
+    if name=="INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED" then return 123 end
+    if name=="INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID" then
+        assert(ped==123 and a==42 and type(b)=="boolean")
+        return rounds
+    end
+    error(name)
+end
+local before=events
+on=true
+ammo.inspect()
+ammo.inspect()
+assert(report:find("200/100",1,true) and report:find("(+0)",1,true))
+rounds=rounds+5
+ammo.inspect()
+assert(report:find("(+5)",1,true) and events==before)
+print("read-only comparison passed")
