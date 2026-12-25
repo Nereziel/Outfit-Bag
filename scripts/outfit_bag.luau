@@ -2692,6 +2692,15 @@ do
         return result
     end
 
+    -- Synchronous response from the plugin. Never poll the pool on idle ticks.
+    local recordReply
+    local function record(inv, kind, before, target)
+        recordReply = nil
+        vise.events.emit("outfit_bag.stash", string.format("%08X%08X%08X%08X",
+            inv % 4294967296, kind, before or 0, target or 0))
+        return recordReply
+    end
+
     -- One read-only sample on demand. Match VISE Menu's equipped GUID first:
     -- the weapon's default slot can point at a different ammo type.
     local previous
@@ -2742,7 +2751,7 @@ do
         local summary = string.format("Bag %s | ammo %s%s | max type/weapon %s/%s | clip %s | reserve %s",
             bagState, tostring(amount or "?"), delta, tostring(typeMax or "?"), tostring(weaponMax or "?"), tostring(clip), tostring(reserve))
         log("ammo-check " .. id .. " " .. summary .. " inventory=" .. items(false) ..
-            " incl_disabled=" .. items(true) .. " typeQuery=" .. tostring(typeError or "ok") .. " active=" .. tostring(active) ..
+            " incl_disabled=" .. items(true) .. " record=" .. tostring(inv and inv ~= -1 and record(inv, kind) or "?") .. " typeQuery=" .. tostring(typeError or "ok") .. " active=" .. tostring(active) ..
             " multiplier=" .. (equipped and "2" or "1") .. " pending=" .. tostring(next(pending) ~= nil))
         tell(summary)
     end
@@ -2758,14 +2767,17 @@ do
     -- an interrupted transfer by comparing its endpoints with live inventory.
     local function reconcile(kind, cap, on)
         local k = "ammo_" .. who .. "_" .. string.format("%08X", kind)
+        local saved = vise.storage.get(k)
+        if on and (not saved or saved == 0) then return end
         local current = quantity(kind)
-        local inventory
-        if not on then
-            local actual, id = inventoryCount(kind)
-            if actual and actual >= 0 then current, inventory = actual, id end
+        local actual, inventory = inventoryCount(kind)
+        if not on and actual and actual >= 0 then current = actual end
+        local direct
+        if inventory and not pending[k] then
+            direct = record(inventory, kind)
+            if direct then current = direct end
         end
         if not current or current < 0 then return end
-        local saved = vise.storage.get(k)
         if type(saved) == "table" then
             local job = pending[k]
             if current ~= saved.target and job and clock < job.untilTime then return end
@@ -2785,7 +2797,7 @@ do
                 return
             end
             saved = left
-            current = (not on and inventoryCount(kind)) or quantity(kind)
+            current = direct or (not on and inventoryCount(kind)) or quantity(kind)
             if not current or current < 0 then return end
         end
         local reserve = saved or 0
@@ -2796,11 +2808,14 @@ do
             return
         end
         pending[k] = {kind=kind, cap=cap, on=on, untilTime=clock+2}
-        if not on and inventory then
-            -- SET_PED_AMMO_BY_TYPE can add rounds but ignores decreases on 1.0.2.1.
-            -- Request only the surplus, never removal of the entire item.
-            vise.events.emit("outfit_bag.stash", string.format("%08X%08X%08X%08X",
-                inventory % 4294967296, kind, current, target))
+        if inventory and (direct or not on) then
+            local confirmed = record(inventory, kind, current, target)
+            if confirmed == target then
+                -- HUD and inventory copies can lag the actual weapon record.
+                local left = reserve + current - target
+                if store(k, left) then pending[k] = nil end
+                log(string.format("ammo-transfer %s direct %d -> %d stored=%d", k, current, target, left))
+            end
         else
             call("WEAPON::SET_PED_AMMO_BY_TYPE", "h,u32,i32,u32->", me, kind, target, 0xE5191663)
         end
@@ -2809,6 +2824,9 @@ do
     function ammo.tick()
         if not vise.events or not who or not me then return end
         if not listening then
+            vise.events.on("outfit_bag.record", function(n)
+                if type(n) == "number" and n >= 0 and n <= 100000 then recordReply = n end
+            end)
             vise.events.on("outfit_bag.ammo.ready", function(words)
                 if type(words) == "string" and #words > 0 and #words % 8 == 0 then reply = words end
             end)
@@ -2836,7 +2854,7 @@ do
         if not words then
             if not warned then
                 warned = true
-                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2.1")
+                log("ammo: no supported ammo pools or missing outfit-bag-ammo.asi 1.2.2")
             end
             return
         end

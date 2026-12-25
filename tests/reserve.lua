@@ -7,9 +7,11 @@ buffer = {create=function() return {} end, readi32=function(b) return b[1] end}
 who, me, clock = "jason", "ped", 0
 local data, rounds, on, cap, ack, writes = {}, 170, false, 100, nil, 0
 local events, calls = 0, 0
+local recordAck
 local available, delayed, writable = true, false, true
 vise = {
-    events={on=function(_,fn) ack=fn end,emit=function(_,s)
+    events={on=function(name,fn) if name=="outfit_bag.record" then recordAck=fn else ack=fn end end,emit=function(name,s)
+        if name=="outfit_bag.stash" then return end
         events=events+1
         assert(s=="stop" or type(s)=="boolean")
         cap=s==true and 200 or 100
@@ -138,6 +140,7 @@ local pool, gun = 0x6C7D23B8, 0x241C85A2
 local withdrawals,refuse=0,false
 vise.events.emit=function(event,s)
     if event=="outfit_bag.stash" then
+        if s:sub(17)==string.rep("0",16) then return end
         withdrawals=withdrawals+1
         assert(s==string.format("C00000026C7D23B8%08X0000012C",rounds))
         if not refuse then rounds=300 end
@@ -183,3 +186,25 @@ clock=clock+3
 tick(false)
 assert(rounds==600 and data.ammo_lucia_6C7D23B8==0 and withdrawals==3)
 print("600 -> 300 -> 600 and rejected withdrawal passed")
+
+-- Direct weapon record is authoritative even when inventory copies lag.
+local live=600
+vise.events.emit=function(event,s)
+    if event=="outfit_bag.stash" then
+        local old,target=tonumber(s:sub(17,24),16),tonumber(s:sub(25),16)
+        if target~=0 then assert(old==live) live=target end
+        recordAck(live)
+        return
+    end
+    cap=s==true and 600 or 300
+    if s~="stop" then ack("6C7D23B8") end
+end
+ammo=assert(load(code.." return ammo"))()
+tick(false)
+assert(live==300 and rounds==600 and data.ammo_lucia_6C7D23B8==300)
+live=250
+tick(true)
+assert(live==550 and data.ammo_lucia_6C7D23B8==0)
+tick(false)
+assert(live==300 and data.ammo_lucia_6C7D23B8==250)
+print("direct record and stale inventory passed")

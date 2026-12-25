@@ -37,6 +37,7 @@ jobs:
           path: |
             native/Rushzel-LICENSE.txt
             native/VISE-LICENSE.txt
+            native/Kerosene-LICENSE.txt
             plugins/*.asi
             scripts/
             mods/

@@ -23,7 +23,16 @@ constexpr size_t MaxKinds = 100;
 struct Catalog {
     std::array<uint32_t, MaxKinds> kinds{};
     size_t size{};
-    void add(uint32_t kind) {
+    struct Link { uint32_t gun, kind; };
+    std::array<Link,512> links{};
+    size_t used{};
+    bool matches(uint32_t gun,uint32_t kind) const {
+        for (size_t i=0; i<used; ++i)
+            if (links[i].gun==gun && links[i].kind==kind) return true;
+        return false;
+    }
+    void add(uint32_t kind,uint32_t gun) {
+        if (gun && kind && used<links.size()) links[used++]={gun,kind};
         if (!kind || size == MaxKinds) return;
         for (size_t i=0; i<size; ++i) if (kinds[i] == kind) return;
         kinds[size++] = kind;
@@ -53,7 +62,10 @@ Catalog collect(uintptr_t game, Read read) {
         for (auto allowed : groups) {
             if (group != allowed) continue;
             if (read(info + 0xF0, ammo) && ammo && read(ammo + 0x18, kind))
-                out.add(kind);
+            {
+                uint32_t gun{};
+                if (read(heap+offset+0x20,gun)) out.add(kind,gun);
+            }
             break;
         }
     }
@@ -337,6 +349,70 @@ const char* guardedSubmit(const Withdrawal& w) {
 }
 #endif
 
+// Adapted from ACDevkit/Kerosene src/ammo.cpp (PR #120, then 0.15.0
+// eachOf/setHeld). Resolve only the fixed pool on 1.0.2.1, never scan RAM.
+struct AmmoRecord {
+    uintptr_t address{};
+    uint32_t total{}, magazine{};
+    std::array<uintptr_t,16> copies{};
+    size_t count{};
+};
+
+template<class Read>
+AmmoRecord locate(uint32_t kind, Read read) {
+    uintptr_t pool{}, block{}, player{};
+    uint32_t stride{}, slots{};
+    if (!read(gameBase+0xAB56E38,player) || !player ||
+        !read(gameBase+0xABBE940,pool) || !pool || !read(pool,block) || !block ||
+        !read(pool+8,stride) || stride!=0x11D0 ||
+        !read(pool+12,slots) || slots==0 || slots>4096) return {};
+    AmmoRecord found;
+    for (uint32_t i=0; i<slots; ++i) {
+        auto object=block+i*stride+0x350;
+        uintptr_t owner{}, entity{}, vt{}, ptr{};
+        uint32_t gun{}, mag{}, total{}, size{};
+        if (!read(object+0x11C8,owner) || owner<0x10000 ||
+            !read(owner-0x70,entity) || entity!=player ||
+            !read(object,vt) || vt<gameBase || vt-gameBase>=0xB06D000 ||
+            !read(object+0xE90,gun) || !cached.matches(gun,kind) ||
+            !read(object+0x11A8,ptr) || ptr<0x10000 || ptr%4 ||
+            !read(ptr+4,size) || size>10000 || !read(ptr+12,mag) ||
+            !read(ptr+16,total) || total>100000 || mag>total) continue;
+        // A shared record can have several mirror counts. Distinct records
+        // for the same kind are ambiguous, so leave those to the inventory.
+        if ((found.address && found.address!=ptr+16) || found.count>=found.copies.size()) return {};
+        found.address=ptr+16;
+        found.magazine=mag;
+        found.total=total;
+        found.copies[found.count++]=object+0x1198;
+    }
+    return found;
+}
+
+template<class Read,class Swap>
+bool changeTotal(const AmmoRecord& rec,uint32_t before,uint32_t target,Read read,Swap swap) {
+    if (!rec.address || before!=rec.total || target<rec.magazine || target>65535 ||
+        !swap(rec.address,before,target)) return false;
+    for (size_t i=0; i<rec.count; ++i) {
+        uint32_t old{};
+        auto copy=rec.copies[i];
+        if (read(copy,old) && (old>>16)==before)
+            swap(copy,old,(old&0xffffu)|(target<<16));
+    }
+    return true;
+}
+
+#ifdef _WIN32
+bool swapRounds(uintptr_t address,uint32_t old,uint32_t value) {
+    if (address<0x10000 || address>0x00007FFFFFFEFFFFULL || address%4) return false;
+    __try {
+        return uint32_t(InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(address),
+                                                  LONG(value),LONG(old)))==old;
+    } __except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION ?
+               EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { return false; }
+}
+#endif
+
 void stash(void*, vise_str_view_t, vise_str_view_t json) {
     auto message=vise::view(json);
     if (message.size()!=34 || message.front()!='"' || message.back()!='"') return;
@@ -349,7 +425,23 @@ void stash(void*, vise_str_view_t, vise_str_view_t json) {
     }
 #ifdef _WIN32
     auto cell=findContainer(w.kind,[](uintptr_t at,auto& value){return readField(at,value);});
-    const char* status=allowed(w,cell.value) ? guardedSubmit(w) : "invalid stock cap";
+    auto read=[](uintptr_t at,auto& value){ return readField(at,value); };
+    if (!indexByHash.contains(w.kind) || !cell.address) return;
+    auto rec=locate(w.kind,read);
+    if (!w.before && !w.cap) {
+        if (rec.address) host.emit_event("outfit_bag.record",std::to_string(rec.total));
+        return;
+    }
+    const bool down=allowed(w,cell.value);
+    const bool up=enabled.load() && w.before<w.cap && w.cap<=cell.value && w.cap<=600;
+    const char* status="invalid stock cap";
+    if ((down || up) && rec.address) {
+        if (changeTotal(rec,w.before,w.cap,read,swapRounds)) {
+            status="direct";
+            host.emit_event("outfit_bag.record",std::to_string(w.cap));
+        } else status="record changed";
+    } else if (down) status=guardedSubmit(w);
+    else if (up) status="no record";
     char line[160];
     std::snprintf(line,sizeof(line),"outfit_bag: ammo-stash %08X %u -> %u %s",w.kind,w.before,w.cap,status);
     host.log(VISE_LOG_INFO,line);
@@ -392,7 +484,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     if (host.target_image(&image) != VISE_OK || vise::view(image.build) != "1.0.2.1")
         return VISE_ERR_NOT_SUPPORTED;
     gameBase = image.base_address;
-    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.2.1", "Nereziel"); st != VISE_OK) return st;
+    if (auto st = vise::fill_info(info, "outfit-bag-ammo", "1.2.2", "Nereziel"); st != VISE_OK) return st;
     constexpr uint8_t expected[] = {0x56,0x57,0x48,0x81,0xec,0x98,0,0,0};
     if (auto st = host.register_hook(0x149E500, &capacity, &original, &hook, expected); st != VISE_OK)
         return st;

@@ -7,7 +7,7 @@ int main() {
     std::unordered_map<uintptr_t, uintptr_t> memory{
         {0xA922FC0,0x1000},{0xAB83EC0,0x2000},{0x1014,5},{0x1018,0x3000},
         {0x3000,0x100},{0x3004,0x100},{0x3008,0x200},{0x3010,0x300},
-        {0x2128,0x4000},{0x2228,0x5000},{0x2328,0x6000},
+        {0x2120,7},{0x2320,0x241C85A2},{0x2128,0x4000},{0x2228,0x5000},{0x2328,0x6000},
         {0x4010,0x7000},{0x5010,0x8000},{0x6010,0x9000},
         {0x702C,0x18D5FA97},{0x802C,0x5C4C5883},{0x902C,0x39D5C192},
         {0x40F0,0xA000},{0x50F0,0xB000},{0x60F0,0xC000},
@@ -96,6 +96,32 @@ int main() {
     stacks.count=1;
     w.before=450;
     assert(!selectStack(w,stacks,op));
+    memory[0xAB56E38]=0x123456;
+    memory[0xABBE940]=0x40000;
+    memory[0x40000]=0x50000;
+    memory[0x40008]=0x11D0;
+    memory[0x4000C]=2;
+    constexpr uintptr_t obj=0x50350, rec=0x70010;
+    memory[obj]=0x65FB960;
+    memory[obj+0x11C8]=0x60070;
+    memory[0x60000]=0x123456;
+    memory[obj+0xE90]=0x241C85A2;
+    memory[obj+0x11A8]=rec-16;
+    memory[rec-12]=30;
+    memory[rec-4]=50; // extended magazine
+    memory[rec]=600;
+    memory[obj+0x1198]=(600u<<16)|123;
+    assert(!locate(42,read).address);
+    auto gun=locate(smg,read);
+    assert(gun.total==600 && gun.magazine==50);
+    assert(!changeTotal(gun,600,49,read,swap));
+    assert(changeTotal(gun,600,300,read,swap));
+    assert(!changeTotal(gun,600,300,read,swap));
+    assert(memory.at(rec)==300 && memory.at(rec-4)==50);
+    assert(memory.at(obj+0x1198)==((300u<<16)|123));
+    assert(changeTotal(locate(smg,read),300,600,read,swap));
+    memory[0x60000]=0x999999;
+    assert(!locate(smg,read).address);
     Index collisions;
     collisions.add(42);
     uint32_t other=43;
