@@ -83,13 +83,13 @@ Give each outfit its own hair: one cut for the club, another for the robbery. Pa
 
 *Two complete looks, down to the cap and shoes.*
 
-## Extra ammunition in the bag (experimental)
+## Automatic ammo reserve (experimental)
 
-Use the **Outfit-Bag-ammo** Windows artifact from GitHub Actions with VISE 0.9.10 and Story Mode 1.0.2.1. Both installers copy the included `plugins/outfit-bag-ammo.asi`. A source checkout alone runs the original outfit features without the bonus. To build manually with the x64 Visual Studio developer prompt, put the VISE checkout in `sdk` and run the compiler commands in `.github/workflows/ammo.yml`.
+Use VISE 0.9.10 and Story Mode 1.0.2.1. **Upgrading from the first test build?** Close the game and remove only `plugins/outfit-bag-ammo.asi`. This version uses Luau alone. Leave other carry-limit modifiers off. The old doubled shop limit could let the shop charge for rounds it did not deliver.
 
-Taking your bag from the trunk doubles the carry limit for default firearm ammunition. Putting it away stores only the excess. For example, with a stock cap of 100 and 170 rounds, you keep 100 and stash 70. Fire 40 without the bag and you get 130 when you take it again. Guns sharing ammunition share one reserve. Throwables and magazine sizes are unchanged.
+Take the bag from the trunk and shop normally. The shop and weapon wheel show the stock pool. F2 shows the combined reserve across firearm ammo types. Out of combat, the bag automatically stores rounds above half of the usual limit until it holds one full pool per type. This makes room for purchases. The bag feeds rounds back as ammunition runs low. With a stock limit of 100 you can carry 100 on you plus 100 in the bag. Buying all available rounds may require several normal purchases. Allow the displayed stock to update between them.
 
-Each character has a separate reserve in `scripts/.data/outfit_bag.json`. Like outfits this is shared across save slots and does not roll back with game saves. Back it up with your save. Wait for transfers to finish before switching characters or saving. The limit hook affects game-wide queries while the active protagonist carries the bag. Avoid other carry-limit hooks, including the one in [Rushzel's QoL](https://github.com/Rushzel/rushzel-qol) which provided the limit location and signature. Check the VISE log for incomplete transfers. Verify both buying and removing rounds on a backup save before regular play.
+Returning the bag to the trunk restores up to the normal limit and locks the remainder away. With 170 total rounds, that leaves 100 on you and 70 in the trunk. Fire 40, take the bag again and the combined total is 130. Jason and Lucia have independent reserves in `scripts/.data/outfit_bag.json`, shared across save slots. Back this up with your save. A failed transfer pauses that ammo type until the bag is toggled. Check the VISE log before buying if the reserve does not change.
 
 ## Installation
 

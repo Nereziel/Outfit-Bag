@@ -157,7 +157,6 @@ Nothing was installed.'
 version=$(sed -nE 's/.*log\("(Outfit-Bag|version) ([0-9.]+).*/\2/p' "$here/scripts/outfit_bag.luau" 2>/dev/null | tail -n 1)
 say "Outfit-Bag ${version:-?}, Linux installer (Proton / Wine)"
 parts=(mods/stream/addon mods/textures/outfit_bag scripts/outfit_bag scripts/outfit_bag.luau)
-if [ -f "$here/plugins/outfit-bag-ammo.asi" ]; then parts+=(plugins/outfit-bag-ammo.asi); fi
 for part in "${parts[@]}"; do
     [ -e "$here/$part" ] || stop "$part is missing beside the installer. Extract the whole ZIP, then run Install.sh in the new folder."
 done
