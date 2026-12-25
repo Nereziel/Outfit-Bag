@@ -1522,6 +1522,10 @@ end
 local other_end = { car = nil, at = -1e9, seen = -1e9 } -- how long you have stood at the end that shouldn't have it
 local trunk_end = {} -- [model] = "back" / "front"
 local shut_at = { car = nil, side = nil, at = -1e9 } -- the last time you stood at a shut one
+function trunk.select(car, place, rim)
+    trunk.car, trunk.offset = car, place == "back" and -rim or rim
+    return true
+end
 local function at_trunk(car)
     if not handle(car) or call("ENTITY::DOES_ENTITY_EXIST", "h->b", car) ~= true then
         return false
@@ -1558,9 +1562,9 @@ local function at_trunk(car)
         log("trunk: " .. text .. (type(open) == "number" and string.format(" (%.2f)", open) or ""))
     end
     if any_trunk then
-        return true
+        return trunk.select(car, place, rim)
     elseif type(open) ~= "number" then
-        return place == "back" -- no answer: standing behind it is enough
+        return place == "back" and trunk.select(car, place, rim) -- no answer: standing behind it is enough
     end
     local model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", car)
     if open <= 0.15 then
@@ -1568,14 +1572,14 @@ local function at_trunk(car)
         return false
     end
     if model == nil then
-        return true
+        return trunk.select(car, place, rim)
     end
     if shut_at.car == car and shut_at.side == place and clock - shut_at.at < 1.0 and trunk_end[model] ~= place then
         trunk_end[model] = place
         log("trunk: this car has it at the " .. place)
     end
     if trunk_end[model] == nil or trunk_end[model] == place then
-        return true
+        return trunk.select(car, place, rim)
     end
     -- What was learned may be wrong (the lid moved while you walked past, say). Wait there with it open, and it is believed.
     if other_end.car ~= car or clock - other_end.seen > 0.6 then
@@ -1587,7 +1591,7 @@ local function at_trunk(car)
     end
     trunk_end[model] = nil
     log("trunk: not sure any more at which end this car has it")
-    return true
+    return trunk.select(car, place, rim)
 end
 -- The car next to you, for when you haven't driven since the game started. GET_CLOSEST_VEHICLE crashed inside the game
 -- while a save was loading, and the loading hung. So: only in play (tick sees to that), on foot, nearly still, twice a
@@ -1724,7 +1728,7 @@ function grip.at_car(x, y, z)
 end
 local function trunk_tick()
     if not who or not me or in_vehicle() then
-        trunk.at = false
+        trunk.at, trunk.car, trunk.seen = false, nil, -1e9
         return
     elseif clock < trunk.look then
         return
@@ -1748,6 +1752,7 @@ local function trunk_tick()
         trunk.seen = clock
     end
     trunk.at = clock - trunk.seen < 0.4
+    if not trunk.at then trunk.car = nil end
 end
 
 -- ---- Hair: yours stays as it is now, unless you switch that off (3) ----
@@ -2413,9 +2418,75 @@ function bag:draw()
     end
 end
 
--- At an open trunk: the bag's own button, apart from the game's (F close, Tab loadout, Space storage)
+-- VISE owns a standalone interaction attached to the detected vehicle.
+-- Never guess a stock group ID or replace the game's Storage action.
+do
+    local ok, prompt = pcall(require, "prompt_helpers")
+    local id, vehicle, offset, owner, label
+    local retry, cooldown = 0, 0
+    function trunk.clear()
+        if id then
+            local removed, done = pcall(prompt.remove, id)
+            if not removed or not done then return false end
+        end
+        id, vehicle, offset, owner, label = nil, nil, nil, nil, nil
+        trunk.native = false
+        return true
+    end
+
+    local function interaction()
+        if not ok or not trunk.car then return false end
+        if id and (vehicle ~= trunk.car or not offset or math.abs(offset - trunk.offset) > 0.15 or owner ~= who or not prompt.exists(id)) then
+            if not trunk.clear() then return false end
+        end
+        local text = has_bag() and "STORE OUTFIT BAG" or "TAKE OUTFIT BAG"
+        if not id and clock >= retry then
+            retry = clock + 1
+            local why
+            id, why = prompt.on(trunk.car, text, 0, trunk.offset, 0.35)
+            if id and not why then retry = 0 end
+            if not id or why then
+                trunk.clear()
+                if not trunk.said.prompt then
+                    log("trunk interaction unavailable: " .. tostring(why))
+                    trunk.said.prompt = true
+                end
+                return false
+            end
+            vehicle, offset, owner, label = trunk.car, trunk.offset, who, text
+            trunk.native = true
+        end
+        if not id then return false end
+        if label ~= text then
+            if not prompt.set_text(id, text) then
+                trunk.clear()
+                return false
+            end
+            label = text
+        end
+        return prompt.pressed(id)
+    end
+
+    function trunk.pressed()
+        if not trunk.at or not who or bag.is_open or UI.busy() or change then
+            trunk.clear()
+            return false
+        end
+        local success, pressed = pcall(interaction)
+        if not success then
+            trunk.clear()
+            retry = clock + 2
+        end
+        local shortcut = key(TRUNK_KEY)
+        if clock < cooldown or not (shortcut or (success and pressed)) then return false end
+        cooldown = clock + 0.35
+        return true
+    end
+end
+
+-- Keep the keyboard hint only when the game cannot make a labelled prompt.
 UI.hud(function()
-    if not trunk.at or not who or UI.busy() or change then
+    if trunk.native or not trunk.at or not who or UI.busy() or change then
         return
     end
     local x = Draw.width() / 2 - 190
@@ -2928,7 +2999,8 @@ local function tick(dt)
         -- A shop camera can suspend normal gameplay. Keep the multiplier
         -- through menus and fades, but clear it on an actual save load.
         pcall(ammo.loading)
-        trunk.at = false
+        trunk.at, trunk.car, trunk.seen = false, nil, -1e9
+        trunk.clear()
         closeup.stop(true)
         grip.let_go()
         return
@@ -2970,7 +3042,7 @@ local function tick(dt)
             end
         end
     end
-    if trunk.at and who and key(TRUNK_KEY) and not bag.is_open and not UI.busy() and not change then
+    if trunk.pressed() then
         local m = mine[who]
         m.on = not m.on
         ammo.update()
@@ -3006,6 +3078,7 @@ vise.on_tick(function(dt)
 end)
 vise.on_unload(function(reason)
     pcall(ammo.stop)
+    trunk.clear()
     if reason == "shutdown" then
         return
     end
