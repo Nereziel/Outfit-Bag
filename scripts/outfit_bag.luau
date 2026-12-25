@@ -1,7 +1,7 @@
 -- Outfit Bag: carry up to three outfits in a designer bag from your trunk and change into them anywhere.
 -- Made for VISE 0.9.1 / 0.9.5, GTA VI 1.0.2.1. Story mode.
 --
---   B             : at an open trunk: take the outfit bag out, or put it back
+--   B             : at an owned car's open trunk: take the outfit bag out, or put it back
 --   F2            : open the bag (keys: storage "key" and "trunk_key" in scripts\.data\outfit_bag.json)
 --   Up / Down     : choose a place in the bag, its style, colour, way to wear it, keychains
 --   Enter         : empty place = pack what you're wearing (indoors), full place = put it on
@@ -1522,7 +1522,59 @@ end
 local other_end = { car = nil, at = -1e9, seen = -1e9 } -- how long you have stood at the end that shouldn't have it
 local trunk_end = {} -- [model] = "back" / "front"
 local shut_at = { car = nil, side = nil, at = -1e9 } -- the last time you stood at a shut one
+-- The native getter reads the same vehicle-extension inventory ID and GUID as
+-- INVENTORY::_SET_ITEM_FOR_ENTITY writes (VISE 1.0.2.1 ECS notes, +0x1030..+0x1040).
+-- Neither the last driven vehicle nor a mission entity proves ownership.
+function trunk.owned(car)
+    if not handle(car) or call("ENTITY::DOES_ENTITY_EXIST", "h->b", car) ~= true then
+        return false
+    end
+    local ok, owned = pcall(function()
+        local a, b = buffer.create(64), buffer.create(64)
+        vise.native.call("ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY", "h,buf,buf->", car, a, b)
+        -- The getter's pointer order is not documented. Identify the owner output
+        -- by its exact story inventory ID, never by the active character.
+        local function owner(out)
+            local id = buffer.readu32(out, 0)
+            if (id == 0xC0000002 or id == 0xC0000003)
+                and buffer.readu32(out, 4) == 0 and buffer.readu32(out, 8) == 0
+                and buffer.readu32(out, 12) == 0 then return id end
+        end
+        local first, second = owner(a), owner(b)
+        if (first == nil) == (second == nil) then return false end
+        local id, guid = first or second, first and b or a
+        local function verify(swapped)
+            -- Script GUIDs and the extension's two packed qwords use different
+            -- word orders. Accept only a live, matching inventory record.
+            local key, record = buffer.create(64), buffer.create(256)
+            for i = 0, 3 do
+                local word = swapped and (i % 2 == 0 and i + 1 or i - 1) or i
+                buffer.writeu32(key, i * 4, buffer.readu32(guid, word * 4))
+            end
+            if buffer.readu32(key, 0) ~= 0x80000000 then return false end
+            if buffer.readu32(key, 8) == 0 and buffer.readu32(key, 12) == 0 then return false end
+            if vise.native.call("INVENTORY::INVENTORY_GET_INVENTORY_ITEM",
+                "i32,buf,buf,b->b", id - 4294967296, key, record, false) ~= true then return false end
+            for i = 0, 3 do
+                if buffer.readu32(key, i * 4) ~= buffer.readu32(record, i * 4) then return false end
+            end
+            return buffer.readu32(record, 16) ~= 0
+        end
+        return verify(false) or verify(true)
+    end)
+    if not ok and not trunk.said.ownership then
+        trunk.said.ownership = true
+        log("trunk: ownership check unavailable; refusing unverified vehicles: " .. tostring(owned))
+    end
+    return ok and owned == true
+end
 function trunk.select(car, place, rim)
+    if not trunk.owned(car) then
+        if trunk.car == car then
+            trunk.at, trunk.car, trunk.seen = false, nil, -1e9
+        end
+        return false
+    end
     trunk.car, trunk.offset = car, place == "back" and -rim or rim
     return true
 end
@@ -1750,6 +1802,8 @@ local function trunk_tick()
     end
     if yes then
         trunk.seen = clock
+    elseif trunk.car and not trunk.owned(trunk.car) then
+        trunk.seen = -1e9 -- no grace period when ownership was lost
     end
     trunk.at = clock - trunk.seen < 0.4
     if not trunk.at then trunk.car = nil end
@@ -2401,7 +2455,7 @@ function bag:draw()
         words(style.name, x, 655, 20, WHITE, "heavy")
         words(out and "ON YOU" or "IN YOUR TRUNK", x, 696, 16, out and { 120, 230, 150, 1 } or GOLD)
         if not out then
-            words(TRUNK_KEY .. (any_trunk and " AT ANY CAR TAKES IT OUT" or " AT AN OPEN TRUNK TAKES IT OUT"), x, 726, 13, GREY)
+            words(TRUNK_KEY .. (any_trunk and " AT AN OWNED CAR TAKES IT OUT" or " AT AN OWNED OPEN TRUNK TAKES IT OUT"), x, 726, 13, GREY)
         end
     end
     if self.at > SLOTS then
@@ -2411,7 +2465,7 @@ function bag:draw()
     end
     words("3    HAIR: " .. (packed_hair and "SAVED" or "NOT SAVED"), 120, 858, 16, packed_hair and GOLD or { 120, 230, 150, 1 })
     words("4    BAG ON BIKES: " .. (on_bike.keep and "ON" or "OFF"), 120, 890, 16, on_bike.keep and { 120, 230, 150, 1 } or GREY)
-    words("7    TRUNK: " .. (any_trunk and "ANY CAR" or "OPEN ONLY"), 120, 986, 16, any_trunk and { 120, 230, 150, 1 } or GREY)
+    words("7    TRUNK: " .. (any_trunk and "OWNED (EVEN SHUT)" or "OWNED (OPEN ONLY)"), 120, 986, 16, any_trunk and { 120, 230, 150, 1 } or GREY)
     words(not shops.open and "5    BAGS IN THE STORES: OFF" or shops.routed and "5    REMOVE ROUTE" or "5    STORE ROUTE", 120, 922, 16, shops.routed and GOLD or GREY)
     if shops.open then
         words("6    MARKERS: " .. (shops.marked and "ON" or "OFF"), 120, 954, 16, shops.marked and { 120, 230, 150, 1 } or GREY)
@@ -2479,6 +2533,13 @@ do
         end
         local shortcut = key(TRUNK_KEY)
         if clock < cooldown or not (shortcut or (success and pressed)) then return false end
+        -- Prompts and the keyboard share this final, uncached check. A vehicle
+        -- can have been sold, despawned or unregistered since the last scan.
+        if not trunk.owned(trunk.car) then
+            trunk.at, trunk.car, trunk.seen = false, nil, -1e9
+            trunk.clear()
+            return false
+        end
         cooldown = clock + 0.35
         return true
     end

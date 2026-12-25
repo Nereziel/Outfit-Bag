@@ -102,7 +102,7 @@ You need **VISE 0.9.5 for Windows x64**, already working in your runner, and gam
 1. Close the game. Right-click the ZIP and choose **Extract All**.
 2. Open the new folder and double-click `Install.cmd`.
 3. It finds your launcher and your game by itself. Press Enter to say yes, or type N to choose another folder.
-4. Start the game, open the trunk of a car, stand at it and press **B**.
+4. Start the game, open the trunk of a car registered to Jason or Lucia, stand at it and press **B**.
 
 The installer works offline and needs no admin rights. It never changes a game file. An older version of the script is kept as `outfit_bag.luau.old`, and files that were copied to a wrong folder by hand are moved out of the way.
 
@@ -124,7 +124,7 @@ bash Install.sh
 ```
 
 3. It finds your runner and your game by itself. Press Enter to say yes, or type N to give another folder.
-4. Start the game as you always do, open the trunk of a car, stand at it and press **B**.
+4. Start the game as you always do, open the trunk of a car registered to Jason or Lucia, stand at it and press **B**.
 
 **The native Linux version of PengVIn can't show the bags yet.** VISE has no Linux version of the two plugins that load their models and colors (`vise-vfs` and `vise-textures`). The installer tells you if you have that version, and changes nothing.
 
@@ -159,7 +159,7 @@ Tested on one PC with frame generation on. If it works on your runner, open an i
 
 ### 1 · Take the bag
 
-Drive to a quiet spot, get out and open the trunk. Stand still right at the trunk and **Take outfit bag** appears. It has its own button, separate from the game's trunk storage. Cars with the trunk in front work too.
+Drive an owned vehicle to a quiet spot, get out and open the trunk. Stand still right at the trunk and **Take outfit bag** appears. It has its own button, separate from the game's trunk storage. Cars with the trunk in front work too. Both protagonists' registered vehicles are accepted regardless of the active character; street cars, NPC vehicles and unverified vehicles are not. Ownership is checked again when taking or storing the bag. The bag remains saved per character, not per vehicle.
 
 ![The Take outfit bag prompt at an open trunk](docs/screens/trunk.jpg)
 
@@ -290,7 +290,7 @@ The bag comes off when you get into a vehicle and returns when you get out. Pres
 | Panel | Bag on bikes: on / off | 4 |
 | Panel | Route to the nearest store | 5 |
 | Panel | Store markers on the map: on / off | 6 |
-| Panel | Take the bag from open trunks only / from any car | 7 |
+| Panel | Take the bag from owned open trunks only / from owned cars even when shut | 7 |
 | Panel, store | Turn the camera / change how close it is | Q, E / 8 |
 | Clothing store | Look at the bags | B |
 | Panel | Close | Backspace |
@@ -303,7 +303,7 @@ You need a keyboard: F2, B, Delete and the number keys have no controller button
 
 - **The bag is completely black?** The texture plugin can't find your game. Look in `vise.log` for `[vise-textures] game folder was not found`, then run the installer again.
 - **You carry a plain backpack?** The new models only load when the game starts. Restart it once.
-- **No option at the trunk?** The trunk has to be open. Stand close to its middle and wait a second. If it never shows, press **7** in the F2 panel until it says *ANY CAR*: then you can take the bag from any car, even with the trunk shut.
+- **No option at the trunk?** The trunk has to be open. Stand close to its middle and wait a second. If it never shows, press **7** in the F2 panel until it says *OWNED (EVEN SHUT)*: then the trunk may be shut, but the car must still be owned. If the ownership natives or inventory record are unavailable, the bag interaction is intentionally disabled.
 - **Can't find the new bags in the panel?** They are sold in the [clothing stores](#buy-bags-in-the-stores). Press **5** in the panel for a route.
 - **Your hair didn't change with the outfit?** Press **3** in the panel until it says *HAIR: SAVED*, then put the outfit on again.
 - **An outfit says "Not loaded yet"?** The game hasn't loaded those clothes. Visit a wardrobe, then try again.
